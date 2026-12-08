@@ -569,6 +569,10 @@ StatisticsCombatPeersTest() {
 
 TestRunner.Register("Statistics playtime backfills logs and measures unique concurrent characters", StatisticsPlaytimeTest)
 StatisticsPlaytimeTest() {
+    AssertEqual("2,512 h", UsageStatistics.FormatPlaytime(2511 * 3600 + 52 * 60 + 27))
+    AssertEqual("2,511 h", UsageStatistics.FormatPlaytime(2511 * 3600 + 29 * 60))
+    AssertEqual("1,234,567.50", UsageStatistics.FormatNumber("1234567.50"))
+    AssertEqual("2025-02-23 08:37:11", UsageStatistics.FormatNumber("2025-02-23 08:37:11"))
     directory := A_Temp "\EVE-X-Preview-Playtime-" A_TickCount
     game := directory "\game", chat := directory "\chat", storage := directory "\statistics"
     DirCreate(game), DirCreate(chat)

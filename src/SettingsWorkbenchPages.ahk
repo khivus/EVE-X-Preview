@@ -156,8 +156,10 @@
             if category["title"] = "Playtime Statistics"
                 this.Note("Estimated from session start to the latest recorded event.")
             for metric in category["metrics"] {
-                number := this.MainFrame.AddText("x20 y" this.y " w155 h30 Right", metric["value"])
-                number.SetFont(metric["label"] = "EVE log history since (UTC)" ? "s10 Bold" : "s15 Bold")
+                isDate := metric["label"] = "EVE log history since (UTC)"
+                number := this.MainFrame.AddText("x20 y" (this.y + (isDate ? 5 : 0)) " w155 h30 Right",
+                    UsageStatistics.FormatNumber(metric["value"]))
+                number.SetFont(isDate ? "s10 Bold" : "s15 Bold")
                 label := this.MainFrame.AddText("x191 y" (this.y + 5) " w" (this.contentWidth - 211) " h30 +0x80", metric["label"])
                 height := Max(34, SettingsLayout.TextHeight(label, T(metric["label"]), this.contentWidth - 211) + 5)
                 label.Move(,,, height - 5)
@@ -174,7 +176,7 @@
         if view.Get("materials", []).Length {
             this.Subheading("Mined materials")
             for material in view["materials"]
-                this.Note(material["name"] "  ·  " T("{1} mined, {2} residue", material["units"], material["residue"]), "555555", 26)
+                this.Note(material["name"] "  ·  " T("{1} mined, {2} residue", UsageStatistics.FormatNumber(material["units"]), UsageStatistics.FormatNumber(material["residue"])), "555555", 26)
         }
     }
 

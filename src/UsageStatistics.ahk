@@ -472,7 +472,7 @@ class UsageStatistics {
             playtime := view["playtime"]
             categories.InsertAt(1, this.Category("Playtime Statistics",
                 "Total Playtime", this.FormatPlaytime(playtime["total"]),
-                "Total Character Hours", Format("{:.2f} h", playtime["characterSeconds"] / 3600),
+                "Total Character Hours", this.FormatPlaytime(playtime["characterSeconds"]),
                 "Multiboxing Time", this.FormatPlaytime(playtime["multibox"]),
                 "Peak Online Characters", playtime["peak"],
                 "Average Online Characters", Format("{:.2f}", playtime["average"])))
@@ -500,7 +500,13 @@ class UsageStatistics {
         return result
     }
 
-    static FormatPlaytime(seconds) => Format("{} h {:02} m {:02} s", seconds // 3600, Mod(seconds // 60, 60), Mod(seconds, 60))
+    static FormatPlaytime(seconds) => this.FormatNumber(Round(seconds / 3600)) " h"
+
+    static FormatNumber(value) {
+        if !RegExMatch(String(value), "^(-?\d+)(\.\d+)?$", &number)
+            return value
+        return RegExReplace(number[1], "(?<=\d)(?=(?:\d{3})+$)", ",") number[2]
+    }
 
     static Category(title, pairs*) {
         metrics := []

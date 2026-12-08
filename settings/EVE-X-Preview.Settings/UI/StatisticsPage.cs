@@ -3,7 +3,9 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Threading;
 using EveX.Settings.Bridge;
+using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace EveX.Settings.UI;
 
@@ -125,9 +127,17 @@ public sealed partial class MainWindow
                     foreach (var metric in category.Array("metrics"))
                     {
                         var tile = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 16, 10) };
-                        tile.Children.Add(new TextBlock { Text = metric.Text("value"),
-                            FontSize = metric.Text("label") == "EVE log history since (UTC)" ? 22 : 30,
-                            FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+                        tile.Children.Add(new Grid
+                        {
+                            MinHeight = 40,
+                            Children =
+                            {
+                                new TextBlock { Text = FormatStatisticsNumber(metric.Text("value")),
+                                    FontSize = metric.Text("label") == "EVE log history since (UTC)" ? 22 : 30,
+                                    FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap,
+                                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Bottom }
+                            }
+                        });
                         tile.Children.Add(MetricCaption(metric.Text("label")));
                         if (requestedCharacter == "" && metric.Text("character") is { Length: > 0 } leader)
                             tile.Children.Add(MetricCaption(leader));
@@ -146,7 +156,7 @@ public sealed partial class MainWindow
                         tile.Children.Add(new TextBlock { Text = burst.Text("name"), FontSize = 22,
                             FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
                         tile.Children.Add(MetricCaption("Most used burst type"));
-                        tile.Children.Add(MetricCaption(burst.Text("count") + " " + T("applications")));
+                        tile.Children.Add(MetricCaption(FormatStatisticsNumber(burst.Text("count")) + " " + T("applications")));
                         if (requestedCharacter == "") tile.Children.Add(MetricCaption(burst.Text("character")));
                         metrics.Children.Add(tile);
                     }
@@ -168,7 +178,7 @@ public sealed partial class MainWindow
                     var entries = view.Array(key).OrderByDescending(e => e.Number("count")).ThenBy(e => e.Text("name")).ToArray();
                     if (entries.Length == 0) continue;
                     var table = StatisticsRanking(key, title, "2*,*,2*", [label, "Records", "Character"],
-                        entries.Select(e => new[] { e.Text("name"), e.Text("count"), requestedCharacter == "" ? e.Text("character") : "" }).ToArray());
+                        entries.Select(e => new[] { e.Text("name"), FormatStatisticsNumber(e.Text("count")), requestedCharacter == "" ? e.Text("character") : "" }).ToArray());
                     dashboard.Children.Add(Card(table));
                 }
                 if (view.Array("materials") is { Count: > 0 } materials)
@@ -176,7 +186,7 @@ public sealed partial class MainWindow
                     var entries = materials.OrderByDescending(m => m.Number("units")).ThenBy(m => m.Text("name"));
                     dashboard.Children.Add(Card(StatisticsRanking("materials", "Mined materials", "2*,*,*,2*",
                         ["Material", "Mined units", "Residue units", "Character"],
-                        entries.Select(m => new[] { m.Text("name"), m.Text("units"), m.Text("residue"),
+                        entries.Select(m => new[] { m.Text("name"), FormatStatisticsNumber(m.Text("units")), FormatStatisticsNumber(m.Text("residue")),
                             requestedCharacter == "" ? m.Text("character") : "" }).ToArray())));
                 }
                 var offset = pageScroll.Offset;
@@ -228,6 +238,18 @@ public sealed partial class MainWindow
         page.Children.Add(progress);
         page.Children.Add(dashboardHost);
         _ = RefreshAsync();
+    }
+
+    private static string FormatStatisticsNumber(string text)
+    {
+        if (!decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out _))
+            return text;
+
+        var decimalPoint = text.IndexOf('.');
+        var whole = decimalPoint < 0 ? text : text[..decimalPoint];
+        var fraction = decimalPoint < 0 ? "" : text[decimalPoint..];
+        return Regex.Replace(whole, @"(?<=\d)(?=(?:\d{3})+$)", ",") + fraction;
     }
 
     private static TextBlock MetricCaption(string text)
