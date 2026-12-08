@@ -123,7 +123,7 @@ public sealed partial class MainWindow
                         tile.Children.Add(Muted(metric.Text("label")));
                         if (requestedCharacter == "" && metric.Text("character") is { Length: > 0 } leader)
                             tile.Children.Add(Muted(leader));
-                        else if (requestedCharacter == "" && category.Text("title") is not ("Saved configuration" or "Playtime Statistics") && metric.Number("value") > 0)
+                        else if (requestedCharacter == "" && category.Text("title") is not ("Overall Statistics" or "Playtime Statistics") && metric.Number("value") > 0)
                             tile.Children.Add(Muted("No character history available"));
                         if (metric.Text("counterpart") is { Length: > 0 } counterpart)
                             tile.Children.Add(new TextBlock { Text = counterpart, MaxWidth = 360,
@@ -131,7 +131,7 @@ public sealed partial class MainWindow
                         metrics.Children.Add(tile);
                     }
                     group.Children.Add(metrics);
-                    if (category.Text("title") == "Command and mining bursts" && view.Array("bursts")
+                    if (category.Text("title") == "Fleet support" && view.Array("bursts")
                         .OrderByDescending(e => e.Number("count")).ThenBy(e => e.Text("name")).FirstOrDefault() is { } burst)
                     {
                         var tile = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 24, 6), MaxWidth = 280 };

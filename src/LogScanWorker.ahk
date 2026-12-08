@@ -1400,7 +1400,7 @@ class StatisticsArchive {
     }
 
     static PlaytimeView(text, character, range, since) {
-        sessions := Map(), needsRescan := true
+        sessions := Map(), needsRescan := true, historyStart := ""
         sessions.CaseSense := "Off"
         Loop Parse, text, "`n", "`r" {
             if SubStr(A_LoopField, 1, 2) = "Q`t"
@@ -1408,7 +1408,9 @@ class StatisticsArchive {
             if SubStr(A_LoopField, 1, 2) != "I`t"
                 continue
             fields := StrSplit(A_LoopField, "`t")
-            name := fields[2]
+            name := fields[2], start := fields[3], end := fields[4]
+            if end != "" && end >= start && (historyStart = "" || start < historyStart)
+                historyStart := start
             if character != "" && name != character
                 continue
             if !sessions.Has(name)
@@ -1469,7 +1471,7 @@ class StatisticsArchive {
             }
         }
         return "F`t" total "`t" characterHours "`t" multibox "`t" peak "`t"
-            . (total ? Round(characterHours / total, 2) : 0) "`t" Integer(needsRescan) "`n" rows
+            . (total ? Round(characterHours / total, 2) : 0) "`t" Integer(needsRescan) "`t" historyStart "`n" rows
     }
 
     CompactIfNeeded() {

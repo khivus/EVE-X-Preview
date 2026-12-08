@@ -6,7 +6,7 @@ The switching combo uses confirmed changes of focus. A gap greater than five tim
 
 ## Log collection
 
-With live collection on, the app records switching and launch activity and uses the enabled alert, DPS, and Local monitoring features to count observed records. **Collect all supported log events live** also works with alerts or log monitoring off. In that mode a background worker checks new and changed game and chat logs about once a minute and indexes supported records from the time the app started. Manual archive scans fill in earlier records without double-counting the live results. The **Live monitoring** card shows the app’s observed totals separately from the indexed game and chat records.
+With live collection on, the app records switching and launch activity and uses the enabled alert, DPS, and Local monitoring features to count observed records. **Collect all supported log events live** also works with alerts or log monitoring off. In that mode a background worker checks new and changed game and chat logs about once a minute and indexes supported records from the time the app started. Manual archive scans fill in earlier records without double-counting the live results. The **Application activity** section shows the app’s observed totals separately from the indexed game and chat records.
 
 Choose **Stop archive scan** to save progress and pause scheduled scans for the current run. **Scan all logs** continues from saved file positions and checks for new files or appended records. The dashboard shows when it loads checkpoints, finds files, scans records, and prepares totals. Once the file count is known, it shows the percentage, unreadable files, and estimated time remaining. Filters use the latest completed dashboard snapshot and remain available during later scans.
 
@@ -21,6 +21,8 @@ Monitored files and archive scans share one index, so rereading a file through a
 Peak incoming and outgoing DPS use each character session’s highest rolling 10-second damage total divided by 10. Peak alpha strikes track the largest single logged hit in each direction. The all-characters view shows the highest individual peaks. A window that spans midnight belongs to the UTC day of its last hit. Run an archive scan once to calculate the new combat peaks for previously indexed logs.
 
 Mining totals come from explicit quantities in the logs and show units of each material, including harvested gas and named residue. Separate unattributed residue messages are shown on their own because they do not name a material. The index stores file paths, character names, offsets, and aggregate counts. It does not store chat text.
+
+**Overall Statistics** shows the unique characters in your saved configuration and the earliest indexed session with an event in a game or Local chat log. The UTC date covers the whole indexed archive, regardless of filters.
 
 ## Playtime
 
@@ -56,10 +58,10 @@ In All characters, the name beside recipient applications is the combined boosti
 
 ## Ranking tables
 
-The most used burst type is a single metric alongside the other Command and mining bursts totals. Other rankings (modules, drones/fighters, systems and mined materials) default to five rows. Each Show dropdown offers 5, 10, 25, 50, 100 or All. Selections are retained independently while this settings window is open, including across filter changes, refreshes and page navigation. If more than ten rows are displayed, only the rows scroll inside the table; its title, dropdown and column labels remain visible. Statistics cells cannot be selected. Run an archive scan after this update to replace older module/drone names that accidentally included structure names containing a dash.
+The most used burst type is a single metric alongside the other burst totals in Fleet support. Other rankings (modules, drones/fighters, systems and mined materials) default to five rows. Each Show dropdown offers 5, 10, 25, 50, 100 or All. Selections are retained independently while this settings window is open, including across filter changes, refreshes and page navigation. If more than ten rows are displayed, only the rows scroll inside the table; its title, dropdown and column labels remain visible. Statistics cells cannot be selected. Run an archive scan after this update to replace older module/drone names that accidentally included structure names containing a dash.
 
 ## Combat counterparts
 
-Combat peaks appears immediately below Combat archive as a separate card. Damage totals show the source/target contributing the most damage across the selected logs. Incoming and outgoing misses are counted separately and show the source/target with the most misses. Combat counterpart names are the names written by EVE and can include NPCs, structures, ships and corporation tags, not only player names.
+The Combat section groups damage, misses, and combat peaks. Damage totals show the source/target contributing the most damage across the selected logs. Incoming and outgoing misses are counted separately and show the source/target with the most misses. Combat counterpart names are the names written by EVE and can include NPCs, structures, ships and corporation tags, not only player names.
 
 Alpha shows the counterpart for the largest single hit. Peak DPS shows the largest contributing source/target in the winning rolling ten-second window; the full DPS value can include other counterparts. Contributions are retained across scan checkpoints and midnight. Character captions still identify the controlled character leading each statistic. Run Scan all logs once to backfill counterpart and directional-miss data in older checkpoints. Subsequent scans skip unchanged files and resume appended records.

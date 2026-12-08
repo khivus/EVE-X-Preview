@@ -307,6 +307,8 @@ class UsageStatistics {
                     result["playtime"] := Map("total", Number(fields[2]), "characterSeconds", Number(fields[3]),
                         "multibox", Number(fields[4]), "peak", Number(fields[5]), "average", Number(fields[6]))
                     result["playtimeNeedsRescan"] := !!Number(fields[7])
+                    if fields.Length >= 8 && fields[8] != ""
+                        result["historyStart"] := fields[8]
                 case "H": result["characterPlaytime"].Push(Map("name", fields[2], "seconds", Number(fields[3]),
                     "duration", UsageStatistics.FormatPlaytime(Number(fields[3]))))
                 case "E": result["extendedNeedsRescan"] := !Number(fields[2])
@@ -352,7 +354,7 @@ class UsageStatistics {
     static Snapshot(owner, directory := UsageStatistics.DefaultDirectory, filters := 0) {
         categories := []
         if owner.HasProp("_JSON") && owner._JSON.Has("_Profiles")
-            categories.Push(this.Category("Saved configuration", "Unique saved characters", this.SavedCharacters(owner._JSON)))
+            categories.Push(this.Category("Overall Statistics", "Unique saved characters", this.SavedCharacters(owner._JSON)))
         live := owner.HasProp("usageStatistics") ? owner.usageStatistics : 0
         stats := filters ? this.ForOwner(owner, directory) : live
         totals := stats ? stats.totals : this.ReadTotals(directory "\totals.json")
@@ -361,6 +363,13 @@ class UsageStatistics {
         if stats && filters {
             view := stats.FilteredView(filters.Get("character", ""), filters.Get("range", "all"), filters.Get("refresh", false))
             counts := view.Get("counts", [])
+        }
+        if filters {
+            historyStart := view.Get("historyStart", "")
+            since := historyStart = "" ? "-" : FormatTime(historyStart, "yyyy-MM-dd HH:mm:ss")
+            if !categories.Length
+                categories.Push(this.Category("Overall Statistics"))
+            categories[1]["metrics"].Push(Map("label", "EVE log history since (UTC)", "value", since))
         }
         if live || totals.Count {
             total := (key) => stats ? stats.Combined(totals, stats.%key%, key) : totals.Get(key, 0)
@@ -450,12 +459,7 @@ class UsageStatistics {
             "Incoming misses", ["missIn", "Most from"], "Outgoing misses", ["missOut", "Most to"],
             "Peak incoming DPS (10 seconds)", ["peak1", "Main source"], "Peak outgoing DPS (10 seconds)", ["peak2", "Main target"],
             "Peak incoming alpha strike", ["alpha1", "From"], "Peak outgoing alpha strike", ["alpha2", "To"])
-        peakIndex := 0, combatIndex := 0
-        for index, category in categories {
-            if category["title"] = "Combat peaks"
-                peakIndex := index
-            if category["title"] = "Combat archive"
-                combatIndex := index
+        for category in categories
             for metric in category["metrics"]
                 if peers.Has(metric["label"]) {
                     info := peers[metric["label"]]
@@ -463,11 +467,7 @@ class UsageStatistics {
                     if name != ""
                         metric["counterpart"] := info[2] ": " name
                 }
-        }
-        if peakIndex && combatIndex && peakIndex > combatIndex + 1 {
-            peaks := categories.RemoveAt(peakIndex)
-            categories.InsertAt(combatIndex + 1, peaks)
-        }
+        categories := this.GroupCategories(categories)
         if view.Has("playtime") {
             playtime := view["playtime"]
             categories.InsertAt(1, this.Category("Playtime Statistics",
@@ -480,6 +480,24 @@ class UsageStatistics {
         return Map("enabled", !!live, "available", !!stats, "scanning", !!(stats && stats.job && stats.job.busy),
             "scanStatus", stats ? stats.status : "", "categories", categories, "view", view,
             "progressText", stats ? this.ProgressText(stats.progress) : "", "progress", stats ? stats.progress : 0)
+    }
+
+    static GroupCategories(categories) {
+        titles := Map("Client switching", "Application activity", "Thumbnails", "Application activity",
+            "Application alerts", "Application activity", "Live monitoring", "Application activity",
+            "Archive coverage", "Log activity", "Travel archive", "Log activity", "Activity archive", "Log activity",
+            "Fleet and waiting", "Log activity", "Combat archive", "Combat", "Combat peaks", "Combat",
+            "Logistics", "Fleet support", "Command and mining bursts", "Fleet support")
+        groups := Map(), result := []
+        for category in categories {
+            title := titles.Get(category["title"], category["title"])
+            if !groups.Has(title) {
+                groups[title] := this.Category(title)
+                result.Push(groups[title])
+            }
+            groups[title]["metrics"].Push(category["metrics"]*)
+        }
+        return result
     }
 
     static FormatPlaytime(seconds) => Format("{} h {:02} m {:02} s", seconds // 3600, Mod(seconds // 60, 60), Mod(seconds, 60))

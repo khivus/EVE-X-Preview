@@ -32,7 +32,7 @@ StatisticsPersistenceTest() {
         lifetime := UsageStatistics.Snapshot(owner, directory)
         AssertEqual(4, lifetime["categories"][2]["metrics"][2]["value"])
         AssertEqual(2, lifetime["categories"][2]["metrics"][3]["value"])
-        AssertEqual(2, lifetime["categories"][3]["metrics"][1]["value"])
+        AssertEqual(2, lifetime["categories"][2]["metrics"][4]["value"])
     } finally {
         if owner.usageStatistics
             owner.usageStatistics.Close()
@@ -601,6 +601,8 @@ StatisticsPlaytimeTest() {
         AssertEqual(2, all["playtime"]["peak"])
         AssertEqual(1.17, all["playtime"]["average"])
         AssertEqual(2, all["characterPlaytime"].Length)
+        AssertEqual(priorDate "235900", all["historyStart"])
+        AssertEqual(all["historyStart"], view("Bob", "day")["historyStart"])
         AssertEqual(30, view("Alice", "day")["playtime"]["total"])
         AssertEqual(40, view("Alice", "session")["playtime"]["total"])
 

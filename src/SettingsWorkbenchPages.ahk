@@ -157,7 +157,7 @@
                 this.Note("Estimated from session start to the latest recorded event.")
             for metric in category["metrics"] {
                 number := this.MainFrame.AddText("x20 y" this.y " w155 h30 Right", metric["value"])
-                number.SetFont("s15 Bold")
+                number.SetFont(metric["label"] = "EVE log history since (UTC)" ? "s10 Bold" : "s15 Bold")
                 label := this.MainFrame.AddText("x191 y" (this.y + 5) " w" (this.contentWidth - 211) " h30 +0x80", metric["label"])
                 height := Max(34, SettingsLayout.TextHeight(label, T(metric["label"]), this.contentWidth - 211) + 5)
                 label.Move(,,, height - 5)
