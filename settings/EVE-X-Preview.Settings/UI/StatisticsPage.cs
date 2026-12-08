@@ -115,31 +115,39 @@ public sealed partial class MainWindow
                     group.Children.Add(new TextBlock { Text = T(category.Text("title")), FontWeight = FontWeight.SemiBold });
                     if (category.Text("title") == "Playtime Statistics")
                         group.Children.Add(Muted("Estimated from session start to the latest recorded event."));
-                    var metrics = new WrapPanel();
+                    var metrics = new WrapPanel { ItemWidth = 224 };
+                    metrics.SizeChanged += (_, e) =>
+                    {
+                        var width = e.NewSize.Width;
+                        if (width > 0)
+                            metrics.ItemWidth = Math.Floor(width / Math.Max(1, Math.Floor(width / 224)));
+                    };
                     foreach (var metric in category.Array("metrics"))
                     {
-                        var tile = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 24, 6) };
-                        tile.Children.Add(new TextBlock { Text = metric.Text("value"), FontSize = 30, FontWeight = FontWeight.SemiBold });
-                        tile.Children.Add(Muted(metric.Text("label")));
+                        var tile = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 16, 10) };
+                        tile.Children.Add(new TextBlock { Text = metric.Text("value"),
+                            FontSize = metric.Text("label") == "EVE log history since (UTC)" ? 22 : 30,
+                            FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+                        tile.Children.Add(MetricCaption(metric.Text("label")));
                         if (requestedCharacter == "" && metric.Text("character") is { Length: > 0 } leader)
-                            tile.Children.Add(Muted(leader));
+                            tile.Children.Add(MetricCaption(leader));
                         else if (requestedCharacter == "" && category.Text("title") is not ("Overall Statistics" or "Playtime Statistics") && metric.Number("value") > 0)
-                            tile.Children.Add(Muted("No character history available"));
+                            tile.Children.Add(MetricCaption("No character history available"));
                         if (metric.Text("counterpart") is { Length: > 0 } counterpart)
                             tile.Children.Add(new TextBlock { Text = counterpart, MaxWidth = 360,
                                 TextWrapping = TextWrapping.Wrap, Classes = { "muted" } });
                         metrics.Children.Add(tile);
                     }
                     group.Children.Add(metrics);
-                    if (category.Text("title") == "Fleet support" && view.Array("bursts")
+                    if (category.Text("title") == "Command and mining bursts" && view.Array("bursts")
                         .OrderByDescending(e => e.Number("count")).ThenBy(e => e.Text("name")).FirstOrDefault() is { } burst)
                     {
-                        var tile = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 24, 6), MaxWidth = 280 };
+                        var tile = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 16, 10) };
                         tile.Children.Add(new TextBlock { Text = burst.Text("name"), FontSize = 22,
                             FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-                        tile.Children.Add(Muted("Most used burst type"));
-                        tile.Children.Add(Muted(burst.Text("count") + " " + T("applications")));
-                        if (requestedCharacter == "") tile.Children.Add(Muted(burst.Text("character")));
+                        tile.Children.Add(MetricCaption("Most used burst type"));
+                        tile.Children.Add(MetricCaption(burst.Text("count") + " " + T("applications")));
+                        if (requestedCharacter == "") tile.Children.Add(MetricCaption(burst.Text("character")));
                         metrics.Children.Add(tile);
                     }
                     dashboard.Children.Add(Card(group));
@@ -220,6 +228,13 @@ public sealed partial class MainWindow
         page.Children.Add(progress);
         page.Children.Add(dashboardHost);
         _ = RefreshAsync();
+    }
+
+    private static TextBlock MetricCaption(string text)
+    {
+        var caption = Muted(text);
+        caption.TextWrapping = TextWrapping.Wrap;
+        return caption;
     }
 
     private Control StatisticsRanking(string key, string title, string columns, string[] headings, string[][] entries)

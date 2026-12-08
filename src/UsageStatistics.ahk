@@ -399,14 +399,6 @@ class UsageStatistics {
         }
         if view.Has("peaks") {
             extra := view["extra"]
-            categories.Push(this.Category("Logistics", "Armor repaired (given)", extra.Get("armorGiven", 0),
-                "Armor repaired (received)", extra.Get("armorReceived", 0), "Shield boosted (given)", extra.Get("shieldGiven", 0),
-                "Shield boosted (received)", extra.Get("shieldReceived", 0),
-                "Hull repaired (given)", extra.Get("hullGiven", 0), "Hull repaired (received)", extra.Get("hullReceived", 0), "Logistics records", extra.Get("logisticsRecords", 0)))
-            categories.Push(this.Category("Command and mining bursts", "Burst applications", extra.Get("burstApplications", 0),
-                "Recipient applications", extra.Get("burstRecipients", 0), "Most members affected by one burst", extra.Get("burstMaxRecipients", 0)))
-            categories.Push(this.Category("Fleet and waiting", "Fleet warps", extra.Get("fleetWarps", 0),
-                "Regroups", extra.Get("regroups", 0), "Please wait messages", extra.Get("pleaseWait", 0)))
             categories.Push(this.Category("Combat peaks", "Peak incoming DPS (10 seconds)", Round(view["peaks"][1]),
                 "Peak outgoing DPS (10 seconds)", Round(view["peaks"][2]),
                 "Peak incoming alpha strike", view["alpha"][1], "Peak outgoing alpha strike", view["alpha"][2]))
@@ -415,6 +407,14 @@ class UsageStatistics {
                 for index, key in ["peak1", "peak2", "alpha1", "alpha2"]
                     metrics[index]["character"] := view["leaders"].Get(key, "")
             }
+            categories.Push(this.Category("Logistics", "Armor repaired (given)", extra.Get("armorGiven", 0),
+                "Armor repaired (received)", extra.Get("armorReceived", 0), "Shield boosted (given)", extra.Get("shieldGiven", 0),
+                "Shield boosted (received)", extra.Get("shieldReceived", 0),
+                "Hull repaired (given)", extra.Get("hullGiven", 0), "Hull repaired (received)", extra.Get("hullReceived", 0), "Logistics records", extra.Get("logisticsRecords", 0)))
+            categories.Push(this.Category("Command and mining bursts", "Burst applications", extra.Get("burstApplications", 0),
+                "Recipient applications", extra.Get("burstRecipients", 0), "Most members affected by one burst", extra.Get("burstMaxRecipients", 0)))
+            categories.Push(this.Category("Fleet and waiting", "Fleet warps", extra.Get("fleetWarps", 0),
+                "Regroups", extra.Get("regroups", 0), "Please wait messages", extra.Get("pleaseWait", 0)))
             gas := 0, solid := 0, residue := 0
             for material in view["materials"] {
                 if RegExMatch(material["name"], "i)^(Fullerite-)|\b(?:Cytoserocin|Mykoserocin)\b")
@@ -483,11 +483,11 @@ class UsageStatistics {
     }
 
     static GroupCategories(categories) {
-        titles := Map("Client switching", "Application activity", "Thumbnails", "Application activity",
-            "Application alerts", "Application activity", "Live monitoring", "Application activity",
-            "Archive coverage", "Log activity", "Travel archive", "Log activity", "Activity archive", "Log activity",
-            "Fleet and waiting", "Log activity", "Combat archive", "Combat", "Combat peaks", "Combat",
-            "Logistics", "Fleet support", "Command and mining bursts", "Fleet support")
+        titles := Map("Client switching", "Client usage", "Thumbnails", "Client usage",
+            "Application alerts", "Client usage",
+            "Archive coverage", "Log coverage and travel", "Travel archive", "Log coverage and travel",
+            "Activity archive", "Activity and fleet", "Fleet and waiting", "Activity and fleet",
+            "Combat archive", "Combat totals")
         groups := Map(), result := []
         for category in categories {
             title := titles.Get(category["title"], category["title"])

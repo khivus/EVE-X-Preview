@@ -32,6 +32,8 @@ StatisticsPersistenceTest() {
         lifetime := UsageStatistics.Snapshot(owner, directory)
         AssertEqual(4, lifetime["categories"][2]["metrics"][2]["value"])
         AssertEqual(2, lifetime["categories"][2]["metrics"][3]["value"])
+        AssertEqual("Client usage", lifetime["categories"][2]["title"])
+        AssertEqual(5, lifetime["categories"][2]["metrics"].Length)
         AssertEqual(2, lifetime["categories"][2]["metrics"][4]["value"])
     } finally {
         if owner.usageStatistics
