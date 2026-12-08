@@ -143,12 +143,15 @@ public sealed partial class MainWindow
                         metrics.Children.Add(tile);
                     }
                     dashboard.Children.Add(Card(group));
+                    if (category.Text("title") == "Playtime Statistics")
+                    {
+                        var playtimeEntries = view.Array("characterPlaytime").OrderByDescending(e => e.Number("seconds"))
+                            .ThenBy(e => e.Text("name")).Select(e => new[] { e.Text("name"), e.Text("duration") }).ToArray();
+                        if (playtimeEntries.Length > 0)
+                            dashboard.Children.Add(Card(StatisticsRanking("characterPlaytime", "Character Playtime", "2*,*",
+                                ["Character", "Estimated playtime"], playtimeEntries)));
+                    }
                 }
-                var playtimeEntries = view.Array("characterPlaytime").OrderByDescending(e => e.Number("seconds"))
-                    .ThenBy(e => e.Text("name")).Select(e => new[] { e.Text("name"), e.Text("duration") }).ToArray();
-                if (playtimeEntries.Length > 0)
-                    dashboard.Children.Add(Card(StatisticsRanking("characterPlaytime", "Character Playtime", "2*,*",
-                        ["Character", "Estimated playtime"], playtimeEntries)));
                 foreach (var (key, title, label) in new[] {
                     ("modules", "Most used modules", "Module"),
                     ("drones", "Most used drones / fighters", "Drone / fighter"),

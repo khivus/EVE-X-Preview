@@ -163,13 +163,13 @@
                 label.Move(,,, height - 5)
                 this.y += height
             }
+            if category["title"] = "Playtime Statistics" && view.Get("characterPlaytime", []).Length {
+                this.Subheading("Character Playtime")
+                for entry in view["characterPlaytime"]
+                    this.Note(entry["name"] "  ·  " entry["duration"], "555555", 26)
+            }
             this.MainFrame.AddText("x20 y" this.y " w" (this.contentWidth - 40) " h2 +0x10")
             this.y += 18
-        }
-        if view.Get("characterPlaytime", []).Length {
-            this.Subheading("Character Playtime")
-            for entry in view["characterPlaytime"]
-                this.Note(entry["name"] "  ·  " entry["duration"], "555555", 26)
         }
         if view.Get("materials", []).Length {
             this.Subheading("Mined materials")

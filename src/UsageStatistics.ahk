@@ -470,7 +470,7 @@ class UsageStatistics {
         }
         if view.Has("playtime") {
             playtime := view["playtime"]
-            categories.Push(this.Category("Playtime Statistics",
+            categories.InsertAt(1, this.Category("Playtime Statistics",
                 "Total Playtime", this.FormatPlaytime(playtime["total"]),
                 "Total Character Hours", Format("{:.2f} h", playtime["characterSeconds"] / 3600),
                 "Multiboxing Time", this.FormatPlaytime(playtime["multibox"]),
