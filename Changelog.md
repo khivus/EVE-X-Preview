@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.7.1.2
+
+### Added
+* Playtime Statistics estimates total and per-character playtime, combined character hours, multiboxing time, and peak and average online characters. Uses historical game and Local chat logs with the existing character and date filters. Run Scan all logs once to backfill older records.
+* Overall Statistics shows the start of indexed EVE log history in UTC beside the unique saved character count.
+
+### Changed
+* Playtime appears first. Statistics uses smaller groups and aligned columns, with comma separators for large values and playtime rounded to whole hours.
+
+### Fixed
+* Statistics keeps its scroll position during refreshes and when the settings window regains focus.
+
 ## v1.7.1.1
 
 ### Added
