@@ -87,6 +87,7 @@ public sealed partial class MainWindow
                 if (view.Text("error") is { Length: > 0 } viewError) status.Text += "\n" + T(viewError);
                 if (view.Bool("combatNeedsRescan")) status.Text += "\n" + T("Run an archive scan to calculate combat peaks for older indexed logs.");
                 if (view.Bool("extendedNeedsRescan")) status.Text += "\n" + T("Run an archive scan to calculate logistics, fleet, burst, module and system statistics for older logs.");
+                if (view.Bool("playtimeNeedsRescan")) status.Text += "\n" + T("Run an archive scan to calculate playtime for older indexed logs.");
                 var scan = stats.Object("progress");
                 var total = scan.Int("total");
                 progress.IsVisible = scanning || total > 0;
@@ -103,7 +104,7 @@ public sealed partial class MainWindow
                     var indexed = names.Select(JsonExtensions.Display).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
                     if (!indexed.SequenceEqual(statisticsCharacters)) { statisticsCharacters = indexed; ShowCharacters(); }
                 }
-                var content = stats.Array("categories").ToJsonString() + view.Array("materials").ToJsonString() + view.Array("bursts").ToJsonString() + view.Array("drones").ToJsonString() + view.Array("modules").ToJsonString() + view.Array("systems").ToJsonString();
+                var content = stats.Array("categories").ToJsonString() + view.Array("materials").ToJsonString() + view.Array("bursts").ToJsonString() + view.Array("drones").ToJsonString() + view.Array("modules").ToJsonString() + view.Array("systems").ToJsonString() + view.Array("characterPlaytime").ToJsonString();
                 if (content == lastContent) return;
                 lastContent = content;
                 // Build off-tree so polling never exposes an empty dashboard to layout.
@@ -112,6 +113,8 @@ public sealed partial class MainWindow
                 {
                     var group = new StackPanel { Spacing = 12 };
                     group.Children.Add(new TextBlock { Text = T(category.Text("title")), FontWeight = FontWeight.SemiBold });
+                    if (category.Text("title") == "Playtime Statistics")
+                        group.Children.Add(Muted("Estimated from session start to the latest recorded event."));
                     var metrics = new WrapPanel();
                     foreach (var metric in category.Array("metrics"))
                     {
@@ -120,7 +123,7 @@ public sealed partial class MainWindow
                         tile.Children.Add(Muted(metric.Text("label")));
                         if (requestedCharacter == "" && metric.Text("character") is { Length: > 0 } leader)
                             tile.Children.Add(Muted(leader));
-                        else if (requestedCharacter == "" && category.Text("title") != "Saved configuration" && metric.Number("value") > 0)
+                        else if (requestedCharacter == "" && category.Text("title") is not ("Saved configuration" or "Playtime Statistics") && metric.Number("value") > 0)
                             tile.Children.Add(Muted("No character history available"));
                         if (metric.Text("counterpart") is { Length: > 0 } counterpart)
                             tile.Children.Add(new TextBlock { Text = counterpart, MaxWidth = 360,
@@ -141,6 +144,11 @@ public sealed partial class MainWindow
                     }
                     dashboard.Children.Add(Card(group));
                 }
+                var playtimeEntries = view.Array("characterPlaytime").OrderByDescending(e => e.Number("seconds"))
+                    .ThenBy(e => e.Text("name")).Select(e => new[] { e.Text("name"), e.Text("duration") }).ToArray();
+                if (playtimeEntries.Length > 0)
+                    dashboard.Children.Add(Card(StatisticsRanking("characterPlaytime", "Character Playtime", "2*,*",
+                        ["Character", "Estimated playtime"], playtimeEntries)));
                 foreach (var (key, title, label) in new[] {
                     ("modules", "Most used modules", "Module"),
                     ("drones", "Most used drones / fighters", "Drone / fighter"),

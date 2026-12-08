@@ -564,3 +564,66 @@ StatisticsCombatPeersTest() {
         DirDelete(directory, true)
     }
 }
+
+TestRunner.Register("Statistics playtime backfills logs and measures unique concurrent characters", StatisticsPlaytimeTest)
+StatisticsPlaytimeTest() {
+    directory := A_Temp "\EVE-X-Preview-Playtime-" A_TickCount
+    game := directory "\game", chat := directory "\chat", storage := directory "\statistics"
+    DirCreate(game), DirCreate(chat)
+    job := LogScanJob()
+    stats := UsageStatistics({}, storage)
+    try {
+        day := FormatTime(A_NowUTC, "yyyy.MM.dd")
+        yesterday := FormatTime(DateAdd(A_NowUTC, -1, "Days"), "yyyy.MM.dd")
+        date := StrReplace(day, "."), priorDate := StrReplace(yesterday, ".")
+        alice := game "\" priorDate "_235950_100.txt"
+        localLog := chat "\Local_" date "_000001_100.txt"
+        FileAppend("Listener: Alice`n[ " day " 00:00:10 ] (info) First`n", alice, "UTF-8-RAW")
+        FileCopy(alice, game "\" priorDate "_235950_101.txt")
+        FileAppend("Listener: Alice`n[ " yesterday " 23:59:10 ] (info) Earlier session`n",
+            game "\" priorDate "_235900_100.txt", "UTF-8-RAW")
+        FileAppend("Listener: Alice`n[ " day " 00:00:30 ] Pilot > Later`n"
+            "[ " day " 00:00:20 ] Pilot > Out of order`n", localLog, "UTF-16")
+        FileAppend("Listener: Bob`n[ " day " 00:00:40 ] (info) Event`n",
+            game "\" date "_000020_200.txt", "UTF-8-RAW")
+        FileAppend("Listener: Carol`n[ " day " 00:01:00 ] Pilot > Other channel`n",
+            chat "\Corp_" date "_000000_300.txt", "UTF-16")
+        request := "statistics`n" game "`n" chat "`n" storage
+        query := "statistics-view`n" storage "`n"
+        scan := (*) => RunStatisticsFixtureScan(job, request)
+        view := (character, range) => stats.ParseView(
+            RunStatisticsFixtureScan(job, query character "`n" range))
+        scan()
+        all := view("", "all")
+        AssertEqual(60, all["playtime"]["total"])
+        AssertEqual(70, all["playtime"]["characterSeconds"])
+        AssertEqual(10, all["playtime"]["multibox"])
+        AssertEqual(2, all["playtime"]["peak"])
+        AssertEqual(1.17, all["playtime"]["average"])
+        AssertEqual(2, all["characterPlaytime"].Length)
+        AssertEqual(30, view("Alice", "day")["playtime"]["total"])
+        AssertEqual(40, view("Alice", "session")["playtime"]["total"])
+
+        ; Simulate a saved archive from before per-file playtime endpoints.
+        index := storage "\archive-index.tsv"
+        old := ""
+        for line in StrSplit(RTrim(FileRead(index, "UTF-8"), "`r`n"), "`n", "`r") {
+            fields := StrSplit(line, "`t")
+            old .= (fields.Length = 22 ? SubStr(line, 1, InStr(line, "`t", , -1) - 1) : line) "`n"
+        }
+        FileDelete(index)
+        FileAppend(old, index, "UTF-8-RAW")
+        FileDelete(storage "\dashboard.tsv")
+        AssertTrue(view("", "all")["playtimeNeedsRescan"])
+        scan()
+        AssertFalse(view("", "all")["playtimeNeedsRescan"])
+        AssertEqual(60, view("", "all")["playtime"]["total"])
+        FileAppend("[ " day " 00:00:50 ] Pilot > Appended`n", localLog, "UTF-16")
+        scan()
+        AssertEqual(70, view("", "all")["playtime"]["total"])
+    } finally {
+        stats.Close()
+        job.Close()
+        DirDelete(directory, true)
+    }
+}

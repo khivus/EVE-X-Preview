@@ -288,7 +288,7 @@ class UsageStatistics {
     }
 
     ParseView(text) {
-        result := Map("characters", [], "counts", [], "materials", [], "peaks", [0, 0], "alpha", [0, 0], "extraResidue", 0, "extra", Map(), "modules", [], "drones", [], "bursts", [], "systems", [], "leaders", Map(), "counterparts", Map())
+        result := Map("characters", [], "counts", [], "materials", [], "peaks", [0, 0], "alpha", [0, 0], "extraResidue", 0, "extra", Map(), "modules", [], "drones", [], "bursts", [], "systems", [], "leaders", Map(), "counterparts", Map(), "characterPlaytime", [])
         for line in StrSplit(text, "`n", "`r") {
             fields := StrSplit(line, "`t")
             if !fields.Length
@@ -303,6 +303,12 @@ class UsageStatistics {
                         result["alpha"] := [Number(fields[18]), Number(fields[19])]
                         result["combatNeedsRescan"] := !Number(fields[20])
                     }
+                case "F":
+                    result["playtime"] := Map("total", Number(fields[2]), "characterSeconds", Number(fields[3]),
+                        "multibox", Number(fields[4]), "peak", Number(fields[5]), "average", Number(fields[6]))
+                    result["playtimeNeedsRescan"] := !!Number(fields[7])
+                case "H": result["characterPlaytime"].Push(Map("name", fields[2], "seconds", Number(fields[3]),
+                    "duration", UsageStatistics.FormatPlaytime(Number(fields[3]))))
                 case "E": result["extendedNeedsRescan"] := !Number(fields[2])
                 case "X": result["extra"][fields[2]] := Number(fields[3])
                 case "U", "Y", "R", "B": result[fields[1] = "U" ? "modules" : fields[1] = "R" ? "drones" : fields[1] = "B" ? "bursts" : "systems"].Push(Map("name", fields[2], "count", Number(fields[3]), "character", fields[4]))
@@ -462,10 +468,21 @@ class UsageStatistics {
             peaks := categories.RemoveAt(peakIndex)
             categories.InsertAt(combatIndex + 1, peaks)
         }
+        if view.Has("playtime") {
+            playtime := view["playtime"]
+            categories.Push(this.Category("Playtime Statistics",
+                "Total Playtime", this.FormatPlaytime(playtime["total"]),
+                "Total Character Hours", Format("{:.2f} h", playtime["characterSeconds"] / 3600),
+                "Multiboxing Time", this.FormatPlaytime(playtime["multibox"]),
+                "Peak Online Characters", playtime["peak"],
+                "Average Online Characters", Format("{:.2f}", playtime["average"])))
+        }
         return Map("enabled", !!live, "available", !!stats, "scanning", !!(stats && stats.job && stats.job.busy),
             "scanStatus", stats ? stats.status : "", "categories", categories, "view", view,
             "progressText", stats ? this.ProgressText(stats.progress) : "", "progress", stats ? stats.progress : 0)
     }
+
+    static FormatPlaytime(seconds) => Format("{} h {:02} m {:02} s", seconds // 3600, Mod(seconds // 60, 60), Mod(seconds, 60))
 
     static Category(title, pairs*) {
         metrics := []

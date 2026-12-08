@@ -144,6 +144,8 @@
                 this.Note(view["error"])
             if view.Get("combatNeedsRescan", false)
                 this.Note("Run an archive scan to calculate combat peaks for older indexed logs.")
+            if view.Get("playtimeNeedsRescan", false)
+                this.Note("Run an archive scan to calculate playtime for older indexed logs.")
             this.statisticsPending := view.Get("pending", false)
             this.statisticsScanning := stats["scanning"]
             if this.statisticsPending || this.statisticsScanning
@@ -151,6 +153,8 @@
         }
         for category in stats["categories"] {
             this.Subheading(category["title"])
+            if category["title"] = "Playtime Statistics"
+                this.Note("Estimated from session start to the latest recorded event.")
             for metric in category["metrics"] {
                 number := this.MainFrame.AddText("x20 y" this.y " w155 h30 Right", metric["value"])
                 number.SetFont("s15 Bold")
@@ -161,6 +165,11 @@
             }
             this.MainFrame.AddText("x20 y" this.y " w" (this.contentWidth - 40) " h2 +0x10")
             this.y += 18
+        }
+        if view.Get("characterPlaytime", []).Length {
+            this.Subheading("Character Playtime")
+            for entry in view["characterPlaytime"]
+                this.Note(entry["name"] "  ·  " entry["duration"], "555555", 26)
         }
         if view.Get("materials", []).Length {
             this.Subheading("Mined materials")

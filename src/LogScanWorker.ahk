@@ -367,7 +367,7 @@ class StatisticsArchive {
                         return
                 }
                 fields := StrSplit(A_LoopField, "`t")
-                if fields.Length != basic && fields.Length != basic + 3 && fields.Length != basic + 4
+                if fields.Length != basic && fields.Length != basic + 3 && fields.Length != basic + 4 && fields.Length != basic + 5
                     continue
                 values := []
                 loop StatisticsArchive.MetricCount
@@ -375,8 +375,10 @@ class StatisticsArchive {
                 entry := this.Replace(fields[1], fields[2], fields[3], Number(fields[4]), values, jobDirectory != "")
                 if fields.Length > basic
                     entry.character := fields[basic + 1], entry.session := fields[basic + 2], entry.detail := fields[basic + 3]
-                if fields.Length = basic + 4
+                if fields.Length >= basic + 4
                     entry.window := fields[basic + 4]
+                if fields.Length = basic + 5
+                    entry.playtimeEnd := fields[basic + 5]
                 this.lines += 1
             }
             if torn && jobDirectory != ""
@@ -434,13 +436,14 @@ class StatisticsArchive {
     ProcessFile(path, stamp, kind) {
         key := this.paths.Get(path, "")
         entry := key != "" ? this.files[key] : 0
-        upgrade := entry && !this.liveSince && (this.CombatNeedsBackfill(entry) || this.ExtendedNeedsBackfill(entry))
+        upgrade := entry && !this.liveSince && (this.CombatNeedsBackfill(entry) || this.ExtendedNeedsBackfill(entry)
+            || (StatisticsArchive.IsPlaytimeLog(kind, path) && !entry.HasOwnProp("playtimeEnd")))
         if !entry || (entry.stamp != stamp && (this.liveSince = "" || entry.stamp != "live:" stamp)) || !entry.HasOwnProp("detail") || upgrade {
             try this.ScanFile(path, stamp, kind)
             catch as err {
                 this.skipped += 1
                 if this.skipped <= 10
-                    StatisticsArchive.Log(this.storage, "Skipped " kind " log; error=" err.Message)
+                    StatisticsArchive.Log(this.storage, "Skipped " kind " log; error=" err.Message " at line " err.Line)
             }
         }
         if !this.stopped
@@ -461,6 +464,8 @@ class StatisticsArchive {
     CombatNeedsBackfill(entry) => (entry.values[4] || entry.values[5])
         && (!entry.HasOwnProp("window") || InStr(entry.window, "old:") = 1)
 
+    static IsPlaytimeLog(kind, path) => kind = "game" || RegExMatch(path, "i)\\Local_[^\\]+$")
+
     ScanFile(path, stamp, kind) {
         file := FileOpen(path, "r", "UTF-8")
         if !file
@@ -473,7 +478,10 @@ class StatisticsArchive {
             previous := this.files.Get(key, 0)
             partial := previous && InStr(previous.stamp, "live:") = 1
             upgrade := previous && (this.CombatNeedsBackfill(previous) || this.ExtendedNeedsBackfill(previous))
-            backfill := (partial || upgrade) && this.liveSince = ""
+            playtimeLog := StatisticsArchive.IsPlaytimeLog(kind, path)
+            playtimeBackfill := playtimeLog && previous && !previous.HasOwnProp("playtimeEnd")
+            backfill := (partial || upgrade || playtimeBackfill) && this.liveSince = ""
+            playtimeEnd := ""
             window := StatisticsDamageWindow(), legacyWindow := false
             if previous && !backfill && previous.HasOwnProp("detail")
                 && previous.cursor >= file.Pos && file.Length >= previous.cursor {
@@ -481,6 +489,9 @@ class StatisticsArchive {
                 values := previous.values.Clone()
                 header := {listener: previous.character, session: previous.session}
                 days := this.DecodeDays(previous.detail)
+                playtimeEnd := previous.HasOwnProp("playtimeEnd") ? previous.playtimeEnd : ""
+                ; Leave old checkpoints eligible for a full archive backfill.
+                playtimeLog := playtimeLog && !playtimeBackfill
                 legacyWindow := upgrade
                 if previous.HasOwnProp("window")
                     window.Restore(previous.window)
@@ -502,7 +513,10 @@ class StatisticsArchive {
                 cursor := file.Pos
                 if RegExMatch(line, "^\x{FEFF}?\s*\[\s*(\d{4})\.(\d{2})\.(\d{2}) (\d{2}:\d{2}:\d{2})\s*\]", &record) {
                     nextDate := record[1] record[2] record[3]
-                    if this.liveSince && (nextDate StrReplace(record[4], ":")) < this.liveSince
+                    eventTime := nextDate StrReplace(record[4], ":")
+                    if playtimeLog && (playtimeEnd = "" || eventTime > playtimeEnd) && IsTime(eventTime)
+                        playtimeEnd := eventTime
+                    if this.liveSince && eventTime < this.liveSince
                         partial := true
                     else {
                         if nextDate != date {
@@ -518,7 +532,7 @@ class StatisticsArchive {
                 }
                 if Mod(A_Index, 256) = 0 && (this.ShouldStop() || A_TickCount - this.lastCheck >= 3000) {
                     if !backfill
-                        this.Record(key, path, partial ? "live:" : "", cursor, values, header, days, window, legacyWindow)
+                        this.Record(key, path, partial ? "live:" : "", cursor, values, header, days, window, legacyWindow, playtimeLog, playtimeEnd)
                     this.Checkpoint(true)
                     if this.stopped
                         return
@@ -526,7 +540,7 @@ class StatisticsArchive {
             }
             ; Mark unchanged incomplete tails as seen. If new bytes arrive the
             ; next scan resumes from the last complete record.
-            this.Record(key, path, (partial ? "live:" : "") stamp, cursor, values, header, days, window, legacyWindow)
+            this.Record(key, path, (partial ? "live:" : "") stamp, cursor, values, header, days, window, legacyWindow, playtimeLog, playtimeEnd)
         } finally file.Close()
     }
 
@@ -613,7 +627,7 @@ class StatisticsArchive {
         return this.files[key]
     }
 
-    Record(key, path, stamp, cursor, seen, header, days, window, legacyWindow) {
+    Record(key, path, stamp, cursor, seen, header, days, window, legacyWindow, playtimeLog, playtimeEnd) {
         values := this.EmptyMetrics()
         values[1] := seen[1], values[2] := seen[2]
         for , day in days
@@ -622,6 +636,8 @@ class StatisticsArchive {
         entry := this.Replace(key, path, stamp, cursor, values)
         entry.character := StrReplace(header.listener, "`t"), entry.session := header.session, entry.detail := this.EncodeDays(days)
         entry.window := (legacyWindow ? "old:" : "") window.Serialize()
+        if playtimeLog
+            entry.playtimeEnd := playtimeEnd
         this.pending .= this.Row(key, entry)
         this.changed := true
         this.lines += 1
@@ -629,7 +645,8 @@ class StatisticsArchive {
 
     Row(key, entry) => key "`t" entry.path "`t" entry.stamp "`t" entry.cursor "`t" this.Join(entry.values)
         . (entry.HasOwnProp("detail") ? "`t" entry.character "`t" entry.session "`t" entry.detail : "")
-        . (entry.HasOwnProp("window") ? "`t" entry.window : "") "`n"
+        . (entry.HasOwnProp("window") ? "`t" entry.window : "")
+        . (entry.HasOwnProp("playtimeEnd") ? "`t" entry.playtimeEnd : "") "`n"
 
     Join(values) {
         row := ""
@@ -870,6 +887,7 @@ class StatisticsArchive {
             }
         }
         return archive.FormatView(totals, peaks, residue, names, mining, alpha, combatIndexed, combined, byCharacter)
+            . this.PlaytimeView(archive.PlaytimeRows(), character, range, since)
     }
 
     PickLeader(leaders, bests, key, character, value) {
@@ -1262,7 +1280,7 @@ class StatisticsArchive {
             if InStr(key, "game:") = 1 && (!latest.Has(name) || entry.session > latest[name].session)
                 latest[name] := entry
         }
-        text := "L`t" this.Join(legacy) "`n"
+        text := "L`t" this.Join(legacy) "`n" this.PlaytimeRows()
         for name, dates in characters {
             for date, day in dates
                 text .= this.DashboardRow("D", name, date, day)
@@ -1327,7 +1345,13 @@ class StatisticsArchive {
         file := reader.OpenShared(reader.dashboard, 0x700)
         try text := file.Read()
         finally file.Close()
+        playtimeRows := ""
         Loop Parse, text, "`n", "`r" {
+            prefix := SubStr(A_LoopField, 1, 2)
+            if prefix = "I`t" || prefix = "Q`t" {
+                playtimeRows .= A_LoopField "`n"
+                continue
+            }
             fields := StrSplit(A_LoopField, "`t", , 6)
             if fields.Length < 2
                 continue
@@ -1357,6 +1381,95 @@ class StatisticsArchive {
         }
         return reader.FormatView(combined.values, combined.peak, combined.extraResidue, names, combined.mining,
             combined.alpha, combined.combatIndexed, combined, byCharacter)
+            . this.PlaytimeView(playtimeRows, character, range, since)
+    }
+
+    PlaytimeRows() {
+        rows := "", needsRescan := false
+        for key, entry in this.files {
+            if !StatisticsArchive.IsPlaytimeLog(InStr(key, "game:") = 1 ? "game" : "chat", entry.path)
+                continue
+            if !entry.HasOwnProp("playtimeEnd") {
+                needsRescan := true
+                continue
+            }
+            if entry.character != "" && StrLen(entry.session) = 14 && IsTime(entry.session)
+                rows .= "I`t" entry.character "`t" entry.session "`t" entry.playtimeEnd "`n"
+        }
+        return "Q`t" Integer(needsRescan) "`n" rows
+    }
+
+    static PlaytimeView(text, character, range, since) {
+        sessions := Map(), needsRescan := true
+        sessions.CaseSense := "Off"
+        Loop Parse, text, "`n", "`r" {
+            if SubStr(A_LoopField, 1, 2) = "Q`t"
+                needsRescan := SubStr(A_LoopField, 3) != "0"
+            if SubStr(A_LoopField, 1, 2) != "I`t"
+                continue
+            fields := StrSplit(A_LoopField, "`t")
+            name := fields[2]
+            if character != "" && name != character
+                continue
+            if !sessions.Has(name)
+                sessions[name] := Map()
+            start := fields[3], recordings := sessions[name]
+            recordings[start] := Max(start, fields[4] = "" ? start : fields[4], recordings.Get(start, start))
+        }
+
+        events := Map(), characterHours := 0, rows := ""
+        for name, recordings in sessions {
+            starts := ""
+            for start in recordings
+                starts .= start "`n"
+            merged := []
+            Loop Parse, Sort(RTrim(starts, "`n"), "N"), "`n" {
+                start := A_LoopField, end := recordings[start]
+                ; Both sources and copied logs can describe the same login.
+                if merged.Length && start < merged[-1][2]
+                    merged[-1][2] := Max(end, merged[-1][2])
+                else
+                    merged.Push([start, end])
+            }
+            if range = "session"
+                merged := [merged[-1]]
+            seconds := 0
+            for interval in merged {
+                start := since ? Max(interval[1], since "000000") : interval[1]
+                end := interval[2]
+                if end <= start
+                    continue
+                from := DateDiff(start, "19700101", "Seconds")
+                to := DateDiff(end, "19700101", "Seconds")
+                seconds += to - from
+                events[from] := events.Get(from, 0) + 1
+                events[to] := events.Get(to, 0) - 1
+            }
+            if seconds {
+                rows .= "H`t" name "`t" seconds "`n"
+                characterHours += seconds
+            }
+        }
+
+        timestamps := ""
+        for time in events
+            timestamps .= time "`n"
+        total := 0, multibox := 0, online := 0, peak := 0, previous := 0
+        if events.Count {
+            Loop Parse, Sort(RTrim(timestamps, "`n"), "N"), "`n" {
+                time := Integer(A_LoopField)
+                elapsed := time - previous
+                if online
+                    total += elapsed
+                if online >= 2
+                    multibox += elapsed
+                online += events[time]
+                peak := Max(peak, online)
+                previous := time
+            }
+        }
+        return "F`t" total "`t" characterHours "`t" multibox "`t" peak "`t"
+            . (total ? Round(characterHours / total, 2) : 0) "`t" Integer(needsRescan) "`n" rows
     }
 
     CompactIfNeeded() {

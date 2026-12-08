@@ -22,6 +22,14 @@ Peak incoming and outgoing DPS use each character sessionâ€™s highest rolling 10
 
 Mining totals come from explicit quantities in the logs and show units of each material, including harvested gas and named residue. Separate unattributed residue messages are shown on their own because they do not name a material. The index stores file paths, character names, offsets, and aggregate counts. It does not store chat text.
 
+## Playtime
+
+Playtime estimates use each character's session start and latest complete timestamped event in the game log or Local chat log. Quiet time after the last recorded event cannot be measured. Run **Scan all logs** once to backfill existing archives. Later scans reuse saved endpoints and update them as logs grow.
+
+Total Playtime counts time with at least one selected character online. Total Character Hours adds the individual character totals. Multiboxing Time counts time with at least two characters online. Peak Online Characters shows the highest simultaneous count, and Average Online Characters divides Total Character Hours by Total Playtime in hours. Overlapping records for the same character count once.
+
+UTC date filters clip sessions at midnight at the beginning of the selected period. For playtime, **Last session** shows each selected character's latest estimated session and uses both log sources.
+
 ## Logistics, fleet activity and locations
 
 Logistics shows armor repaired, shields boosted and hull repaired (including records named structure repairs), separately for amounts given and received, plus the number of logistics records (including zero-amount records). Fleet activity counts “Following … in warp”, “Regrouping” / “Regrouping to …”, and exact “Please wait...” notifications. These are logged records rather than deduplicated fleet commands.
