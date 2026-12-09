@@ -5,6 +5,9 @@
 ### Changed
 * Scan all logs includes the `old` subfolder of the game-log directory and counts a session only once when its log is archived.
 
+### Fixed
+* Scan all logs counts a game log copied back from `Gamelogs\old` only once and corrects totals if both copies were already counted.
+
 ## v1.7.1.2
 
 ### Added

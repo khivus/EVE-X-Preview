@@ -127,6 +127,49 @@ StatisticsOldGameLogsTest() {
     }
 }
 
+TestRunner.Register("Statistics manual scans reconcile game logs restored from old", StatisticsRestoredGameLogsTest)
+StatisticsRestoredGameLogsTest() {
+    directory := A_Temp "\EVE-X-Preview-StatisticsRestored-" A_TickCount
+    game := directory "\Gamelogs", old := game "\old", storage := directory "\statistics"
+    DirCreate(old)
+    job := LogScanJob()
+    try {
+        date := FormatTime(A_NowUTC, "yyyyMMdd"), timestamp := "[ " FormatTime(A_NowUTC, "yyyy.MM.dd") " 12:00:01 ]"
+        restored := "\" date "_120000_100.txt", duplicate := "\" date "_120000_200.txt"
+        FileAppend(timestamp " (combat) 40 from pilot`n", old restored, "UTF-8-RAW")
+        FileAppend(timestamp " (combat) 100 from pilot`n", old duplicate, "UTF-8-RAW")
+        request := "`n" game "`n`n" storage
+        RunStatisticsFixtureScan(job, "statistics" request)
+
+        FileCopy(old restored, game restored)
+        RunStatisticsFixtureScan(job, "statistics" request)
+        totals := UsageStatistics.ReadArchive(storage)
+        AssertEqual(2, totals[1], "A copy restored to Gamelogs still counts as one session.")
+        AssertEqual(140, totals[4], "The restored copy does not repeat the archived damage.")
+
+        FileCopy(old duplicate, game duplicate)
+        ; Seed both file IDs as if a previous version had already counted both copies.
+        RunStatisticsFixtureScan(job, "statistics" request "`ngame`t" game duplicate)
+        AssertEqual(3, UsageStatistics.ReadArchive(storage)[1])
+        RunStatisticsFixtureScan(job, "statistics" request)
+        RunStatisticsFixtureScan(job, "statistics" request)
+        totals := UsageStatistics.ReadArchive(storage)
+        AssertEqual(2, totals[1], "Manual scans remove a duplicate already saved in the index.")
+        AssertEqual(140, totals[4], "The correction persists across scans.")
+
+        FileAppend(timestamp " (combat) 20 from pilot`n", game restored, "UTF-8-RAW")
+        FileAppend(timestamp " (combat) 200 from pilot`n", old duplicate, "UTF-8-RAW")
+        live := "statistics-live" request "`n" DateAdd(A_Now, -1, "Days") "`n" date "000000"
+        RunStatisticsFixtureScan(job, live)
+        totals := UsageStatistics.ReadArchive(storage)
+        AssertEqual(2, totals[1], "Live collection resumes the restored file's checkpoint.")
+        AssertEqual(160, totals[4], "Live collection adds only the new main-folder record and skips old.")
+    } finally {
+        job.Close()
+        DirDelete(directory, true)
+    }
+}
+
 RunStatisticsFixtureScan(job, request) {
     AssertTrue(job.Start(request))
     deadline := A_TickCount + 10000
