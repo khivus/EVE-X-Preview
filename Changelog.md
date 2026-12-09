@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+* Scan all logs includes the `old` subfolder of the game-log directory and counts a session only once when its log is archived.
+
 ## v1.7.1.2
 
 ### Added

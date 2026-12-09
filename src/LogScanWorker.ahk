@@ -280,11 +280,14 @@ class StatisticsArchive {
                 }
             } else {
                 archive.Phase("Finding EVE log files…")
-                archive.totalFiles := archive.CountFiles(game, "game") + archive.CountFiles(chat, "chat")
+                oldGame := game = "" ? "" : RTrim(game, "\/") "\old"
+                archive.totalFiles := archive.CountFiles(game, "game") + archive.CountFiles(oldGame, "game")
+                    + archive.CountFiles(chat, "chat")
                 archive.phaseCount := 0
                 archive.scanStarted := A_TickCount
                 archive.Phase("Scanning EVE logs…")
                 archive.Scan(game, "game")
+                archive.Scan(oldGame, "game", game)
                 archive.Scan(chat, "chat")
             }
             archive.Checkpoint()
@@ -420,7 +423,7 @@ class StatisticsArchive {
         return count
     }
 
-    Scan(directory, kind) {
+    Scan(directory, kind, originalDirectory := "") {
         if this.stopped || directory = "" || !DirExist(directory)
             return
         pattern := StatisticsArchive.Pattern(kind)
@@ -429,17 +432,18 @@ class StatisticsArchive {
                 break
             if !RegExMatch(A_LoopFileName, pattern)
                 continue
-            this.ProcessFile(A_LoopFileFullPath, A_LoopFileTimeCreated "|" A_LoopFileTimeModified "|" A_LoopFileSize, kind)
+            originalPath := originalDirectory = "" ? "" : RTrim(originalDirectory, "\/") "\" A_LoopFileName
+            this.ProcessFile(A_LoopFileFullPath, A_LoopFileTimeCreated "|" A_LoopFileTimeModified "|" A_LoopFileSize, kind, originalPath)
         }
     }
 
-    ProcessFile(path, stamp, kind) {
+    ProcessFile(path, stamp, kind, originalPath := "") {
         key := this.paths.Get(path, "")
         entry := key != "" ? this.files[key] : 0
         upgrade := entry && !this.liveSince && (this.CombatNeedsBackfill(entry) || this.ExtendedNeedsBackfill(entry)
             || (StatisticsArchive.IsPlaytimeLog(kind, path) && !entry.HasOwnProp("playtimeEnd")))
         if !entry || (entry.stamp != stamp && (this.liveSince = "" || entry.stamp != "live:" stamp)) || !entry.HasOwnProp("detail") || upgrade {
-            try this.ScanFile(path, stamp, kind)
+            try this.ScanFile(path, stamp, kind, originalPath)
             catch as err {
                 this.skipped += 1
                 if this.skipped <= 10
@@ -466,7 +470,12 @@ class StatisticsArchive {
 
     static IsPlaytimeLog(kind, path) => kind = "game" || RegExMatch(path, "i)\\Local_[^\\]+$")
 
-    ScanFile(path, stamp, kind) {
+    ScanFile(path, stamp, kind, originalPath := "") {
+        originalKey := originalPath = "" ? "" : this.paths.Get(originalPath, "")
+        ; The EVE game-log filename identifies the session. Prefer the copy
+        ; already scanned in Gamelogs when the same name also exists in old.
+        if originalKey != "" && FileExist(originalPath)
+            return
         file := FileOpen(path, "r", "UTF-8")
         if !file
             throw Error("Could not open log.")
@@ -476,11 +485,21 @@ class StatisticsArchive {
                 throw OSError()
             key := Format("{}:{}:{}:{}:{}", kind, NumGet(info, 28, "UInt"), NumGet(info, 44, "UInt"), NumGet(info, 48, "UInt"), NumGet(info, 4, "Int64"))
             previous := this.files.Get(key, 0)
+            replacement := false
+            if !previous && originalPath != "" {
+                ; Copying and deleting changes the file ID. Replace the same
+                ; session's saved totals, reading from the start of this copy.
+                savedKey := this.paths.Get(path, originalKey)
+                if savedKey != "" {
+                    key := savedKey
+                    replacement := true
+                }
+            }
             partial := previous && InStr(previous.stamp, "live:") = 1
             upgrade := previous && (this.CombatNeedsBackfill(previous) || this.ExtendedNeedsBackfill(previous))
             playtimeLog := StatisticsArchive.IsPlaytimeLog(kind, path)
             playtimeBackfill := playtimeLog && previous && !previous.HasOwnProp("playtimeEnd")
-            backfill := (partial || upgrade || playtimeBackfill) && this.liveSince = ""
+            backfill := replacement || ((partial || upgrade || playtimeBackfill) && this.liveSince = "")
             playtimeEnd := ""
             window := StatisticsDamageWindow(), legacyWindow := false
             if previous && !backfill && previous.HasOwnProp("detail")
