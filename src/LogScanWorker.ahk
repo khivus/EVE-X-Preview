@@ -280,11 +280,14 @@ class StatisticsArchive {
                 }
             } else {
                 archive.Phase("Finding EVE log files…")
-                archive.totalFiles := archive.CountFiles(game, "game") + archive.CountFiles(chat, "chat")
+                oldGame := game = "" ? "" : RTrim(game, "\/") "\old"
+                archive.totalFiles := archive.CountFiles(game, "game") + archive.CountFiles(oldGame, "game")
+                    + archive.CountFiles(chat, "chat")
                 archive.phaseCount := 0
                 archive.scanStarted := A_TickCount
                 archive.Phase("Scanning EVE logs…")
-                archive.Scan(game, "game")
+                archive.Scan(game, "game", oldGame)
+                archive.Scan(oldGame, "game", game, true)
                 archive.Scan(chat, "chat")
             }
             archive.Checkpoint()
@@ -367,17 +370,19 @@ class StatisticsArchive {
                         return
                 }
                 fields := StrSplit(A_LoopField, "`t")
-                if fields.Length != basic && fields.Length != basic + 3 && fields.Length != basic + 4 && fields.Length != basic + 5
+                if fields.Length != basic && (fields.Length < basic + 3 || fields.Length > basic + 6)
                     continue
                 values := []
                 loop StatisticsArchive.MetricCount
                     values.Push(Number(fields[4 + A_Index]))
+                if fields.Length = basic + 6
+                    this.RemoveSuperseded(fields[basic + 6], jobDirectory != "")
                 entry := this.Replace(fields[1], fields[2], fields[3], Number(fields[4]), values, jobDirectory != "")
                 if fields.Length > basic
                     entry.character := fields[basic + 1], entry.session := fields[basic + 2], entry.detail := fields[basic + 3]
                 if fields.Length >= basic + 4
                     entry.window := fields[basic + 4]
-                if fields.Length = basic + 5
+                if fields.Length >= basic + 5
                     entry.playtimeEnd := fields[basic + 5]
                 this.lines += 1
             }
@@ -420,7 +425,7 @@ class StatisticsArchive {
         return count
     }
 
-    Scan(directory, kind) {
+    Scan(directory, kind, counterpartDirectory := "", preferCounterpart := false) {
         if this.stopped || directory = "" || !DirExist(directory)
             return
         pattern := StatisticsArchive.Pattern(kind)
@@ -429,17 +434,26 @@ class StatisticsArchive {
                 break
             if !RegExMatch(A_LoopFileName, pattern)
                 continue
-            this.ProcessFile(A_LoopFileFullPath, A_LoopFileTimeCreated "|" A_LoopFileTimeModified "|" A_LoopFileSize, kind)
+            counterpartPath := counterpartDirectory = "" ? "" : RTrim(counterpartDirectory, "\/") "\" A_LoopFileName
+            this.ProcessFile(A_LoopFileFullPath, A_LoopFileTimeCreated "|" A_LoopFileTimeModified "|" A_LoopFileSize,
+                kind, counterpartPath, preferCounterpart)
         }
     }
 
-    ProcessFile(path, stamp, kind) {
+    ProcessFile(path, stamp, kind, counterpartPath := "", preferCounterpart := false) {
         key := this.paths.Get(path, "")
         entry := key != "" ? this.files[key] : 0
+        counterpartKey := counterpartPath = "" ? "" : this.paths.Get(counterpartPath, "")
+        ; The game-log filename identifies the session. Use the main-folder
+        ; copy once it has been scanned, even if old contains the same name.
+        useCounterpart := preferCounterpart && counterpartKey != "" && FileExist(counterpartPath)
+        reconcile := counterpartKey != "" && counterpartKey != key
         upgrade := entry && !this.liveSince && (this.CombatNeedsBackfill(entry) || this.ExtendedNeedsBackfill(entry)
             || (StatisticsArchive.IsPlaytimeLog(kind, path) && !entry.HasOwnProp("playtimeEnd")))
-        if !entry || (entry.stamp != stamp && (this.liveSince = "" || entry.stamp != "live:" stamp)) || !entry.HasOwnProp("detail") || upgrade {
-            try this.ScanFile(path, stamp, kind)
+        if !useCounterpart && (!entry || (entry.stamp != stamp && (this.liveSince = "" || entry.stamp != "live:" stamp))
+            || !entry.HasOwnProp("detail") || upgrade || reconcile) {
+            savedKeys := preferCounterpart || reconcile ? [key, counterpartKey] : []
+            try this.ScanFile(path, stamp, kind, savedKeys)
             catch as err {
                 this.skipped += 1
                 if this.skipped <= 10
@@ -466,7 +480,7 @@ class StatisticsArchive {
 
     static IsPlaytimeLog(kind, path) => kind = "game" || RegExMatch(path, "i)\\Local_[^\\]+$")
 
-    ScanFile(path, stamp, kind) {
+    ScanFile(path, stamp, kind, savedKeys) {
         file := FileOpen(path, "r", "UTF-8")
         if !file
             throw Error("Could not open log.")
@@ -476,6 +490,10 @@ class StatisticsArchive {
                 throw OSError()
             key := Format("{}:{}:{}:{}:{}", kind, NumGet(info, 28, "UInt"), NumGet(info, 44, "UInt"), NumGet(info, 48, "UInt"), NumGet(info, 4, "Int64"))
             previous := this.files.Get(key, 0)
+            superseded := ""
+            for savedKey in savedKeys
+                if savedKey != "" && savedKey != key
+                    superseded .= (superseded = "" ? "" : ",") savedKey
             partial := previous && InStr(previous.stamp, "live:") = 1
             upgrade := previous && (this.CombatNeedsBackfill(previous) || this.ExtendedNeedsBackfill(previous))
             playtimeLog := StatisticsArchive.IsPlaytimeLog(kind, path)
@@ -531,7 +549,7 @@ class StatisticsArchive {
                     }
                 }
                 if Mod(A_Index, 256) = 0 && (this.ShouldStop() || A_TickCount - this.lastCheck >= 3000) {
-                    if !backfill
+                    if !backfill && superseded = ""
                         this.Record(key, path, partial ? "live:" : "", cursor, values, header, days, window, legacyWindow, playtimeLog, playtimeEnd)
                     this.Checkpoint(true)
                     if this.stopped
@@ -540,7 +558,7 @@ class StatisticsArchive {
             }
             ; Mark unchanged incomplete tails as seen. If new bytes arrive the
             ; next scan resumes from the last complete record.
-            this.Record(key, path, (partial ? "live:" : "") stamp, cursor, values, header, days, window, legacyWindow, playtimeLog, playtimeEnd)
+            this.Record(key, path, (partial ? "live:" : "") stamp, cursor, values, header, days, window, legacyWindow, playtimeLog, playtimeEnd, superseded)
         } finally file.Close()
     }
 
@@ -627,26 +645,45 @@ class StatisticsArchive {
         return this.files[key]
     }
 
-    Record(key, path, stamp, cursor, seen, header, days, window, legacyWindow, playtimeLog, playtimeEnd) {
+    RemoveSuperseded(keys, aggregate := true) {
+        for key in StrSplit(keys, ",") {
+            old := this.files.Get(key, 0)
+            if !old
+                continue
+            if aggregate
+                loop StatisticsArchive.MetricCount
+                    this.totals[A_Index] -= old.values[A_Index]
+            if this.paths.Get(old.path, "") = key
+                this.paths.Delete(old.path)
+            this.files.Delete(key)
+        }
+    }
+
+    Record(key, path, stamp, cursor, seen, header, days, window, legacyWindow, playtimeLog, playtimeEnd, superseded := "") {
         values := this.EmptyMetrics()
         values[1] := seen[1], values[2] := seen[2]
         for , day in days
             loop StatisticsArchive.MetricCount - 2
                 values[A_Index + 2] += day.values[A_Index + 2]
+        if superseded != ""
+            this.RemoveSuperseded(superseded)
         entry := this.Replace(key, path, stamp, cursor, values)
         entry.character := StrReplace(header.listener, "`t"), entry.session := header.session, entry.detail := this.EncodeDays(days)
         entry.window := (legacyWindow ? "old:" : "") window.Serialize()
         if playtimeLog
             entry.playtimeEnd := playtimeEnd
-        this.pending .= this.Row(key, entry)
+        ; Keep the replacement and removed file IDs on one journal line so a
+        ; scan interrupted during a write can keep the prior checkpoints.
+        this.pending .= this.Row(key, entry, superseded)
         this.changed := true
         this.lines += 1
     }
 
-    Row(key, entry) => key "`t" entry.path "`t" entry.stamp "`t" entry.cursor "`t" this.Join(entry.values)
+    Row(key, entry, superseded := "") => key "`t" entry.path "`t" entry.stamp "`t" entry.cursor "`t" this.Join(entry.values)
         . (entry.HasOwnProp("detail") ? "`t" entry.character "`t" entry.session "`t" entry.detail : "")
         . (entry.HasOwnProp("window") ? "`t" entry.window : "")
-        . (entry.HasOwnProp("playtimeEnd") ? "`t" entry.playtimeEnd : "") "`n"
+        . (entry.HasOwnProp("playtimeEnd") ? "`t" entry.playtimeEnd : superseded != "" ? "`t" : "")
+        . (superseded != "" ? "`t" superseded : "") "`n"
 
     Join(values) {
         row := ""
