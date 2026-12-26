@@ -78,3 +78,30 @@ class SettingsEditorRoutingFixture extends SettingsEditor {
         this.launches++
     }
 }
+
+TestRunner.Register("Settings editor caches successful probes only for the same executable", SettingsEditorCacheTest)
+SettingsEditorCacheTest() {
+    editor := SettingsEditorRoutingFixture("modern")
+    path := A_Temp "\editor-identity-" ProcessExist() "-" A_TickCount ".bin"
+    try {
+        FileAppend("first", path)
+        AssertTrue(editor.CheckCompatibility(path))
+        next := SettingsEditorRoutingFixture("modern")
+        next.owner := editor.owner
+        AssertTrue(next.CheckCompatibility(path))
+        AssertEqual(0, next.probes)
+        FileAppend("changed", path)
+        next.probeResult["bridgeVersion"] := 2
+        AssertFalse(next.CheckCompatibility(path))
+        AssertFalse(next.CheckCompatibility(path))
+        AssertEqual(2, next.probes)
+        next.probeResult["bridgeVersion"] := 1
+        AssertTrue(next.CheckCompatibility(path))
+        next.Fallback("Failed launch")
+        AssertTrue(next.CheckCompatibility(path))
+        AssertEqual(4, next.probes)
+    } finally {
+        if FileExist(path)
+            FileDelete(path)
+    }
+}

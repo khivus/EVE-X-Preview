@@ -33,20 +33,27 @@ for size in [20,50,100,200] {
     app := PerfRuntime(config, titles)
     for preserve in [0,1] {
         app.PreserveHotkeysOnLogout := preserve
-        samples := ""
-        loop 31 {
-            app.selected := 0
-            start := PerfNow()
-            if app.CharacterGroupCycleAvailable(titles, "*F13")
-                app.Cycle_Hotkey_Groups(1, "ForwardsHotkey")
-            elapsed := PerfNow() - start
-            if app.selected != windows[1].Hwnd
-                throw Error("Incorrect target " app.selected)
-            if A_Index > 1
-                samples .= elapsed "`n"
+        for scenario in ["entry", "cycle"] {
+            samples := ""
+            app.foreground := 0
+            loop 31 {
+                app.selected := 0
+                start := PerfNow()
+                if app.CharacterGroupCycleAvailable(titles, "*F13")
+                    app.Cycle_Hotkey_Groups(1, "ForwardsHotkey")
+                elapsed := PerfNow() - start
+                expected := scenario = "entry" ? 1 : Mod(A_Index - 1, windows.Length) + 1
+                if app.selected != windows[expected].Hwnd
+                    throw Error("Incorrect target " app.selected)
+                if scenario = "cycle"
+                    app.foreground := app.selected
+                if A_Index > 1
+                    samples .= elapsed "`n"
+            }
+            values := StrSplit(Sort(RTrim(samples, "`n"), "N"), "`n")
+            FileAppend(Format("{} {} preserve={} median={:.3f} p95={:.3f} ms", scenario, size, preserve,
+                (values[15] + values[16]) / 2, values[29]) "`n", "*")
         }
-        values := StrSplit(Sort(RTrim(samples, "`n"), "N"), "`n")
-        FileAppend(Format("switch {} preserve={} median={:.3f} p95={:.3f} ms", size, preserve, values[15], values[29]) "`n", "*")
     }
     for window in windows
         window.Destroy()
@@ -68,12 +75,31 @@ MeasureLoad(label, data) {
         state := Load_JSONUnlocked(false)
         times .= (PerfNow() - start) "`n"
     }
+    if label = "local" || label = "group-200" {
+        timings := ""
+        loop 3 {
+            bridge := SettingsBridge({ _JSON: state }, "runtime", A_WorkingDir, false)
+            started := PerfNow()
+            for method in ["metadata", "begin", "validate"] {
+                request := Map("id", SettingsBridge.NewId(), "version", 1, "method", method,
+                    "arguments", Map("clientPid", ProcessExist()), "session", method = "validate" ? bridge.session.id : "")
+                response := bridge.Handle(request)
+                if response.Has("error")
+                    throw Error(response["error"]["message"])
+                JSON.Dump(SettingsContract.JsonFlags(response))
+            }
+            timings .= (PerfNow() - started) "`n"
+            bridge.Dispose()
+        }
+        FileAppend(Format("editor service {} median={:.2f} ms", label, StrSplit(Sort(RTrim(timings,"`n"),"N"),"`n")[2]) "`n","*")
+    }
     FileAppend(Format("load {} profiles={} median={:.2f} ms", label, state["_Profiles"].Count, StrSplit(Sort(RTrim(times,"`n"),"N"),"`n")[3]) "`n","*")
 }
 class PerfRuntime extends Main_Class {
     __New(config, titles) {
         this._JSON := config
         this.ProfileOverride()
+        this.KeepGroupsPositions := false
         this.HotkGroups := [titles]
         this.HotkGroupsInds := [0]
         this.DisabledChars := Map()
@@ -84,6 +110,6 @@ class PerfRuntime extends Main_Class {
     ShortcutScopeActive() => true
     SettingsEditingActive() => false
     IsWithinCycleHoldDelay() => false
-    _GetForegroundHwnd() => 0
+    _GetForegroundHwnd() => this.foreground
     ActivateEVEWindow(hwnd, *) => this.selected := hwnd
 }

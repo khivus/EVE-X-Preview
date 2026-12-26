@@ -314,15 +314,22 @@ class SettingsSession {
     }
 
     Validate() {
-        issues := [], conflicts := this.model.Conflicts(this.owner._JSON), baseline := SettingsModel(this.model.original)
+        issues := [], conflicts := this.model.Conflicts(this.owner._JSON)
+        ; Only invalid values need a second model to classify legacy warnings.
+        baseline := 0
+        OriginalModel() {
+            if !baseline
+                baseline := SettingsModel(this.model.original)
+            return baseline
+        }
         for issue in this.model.Relations()
             issues.Push(Map("id", issue.id, "profile", issue.profile, "message", issue.message, "severity",
-                this.FieldUnchanged(baseline, issue.profile, issue.id) && this.FieldUnchanged(baseline, issue.profile, issue.relatedId) ? "warning" : "error"))
+                this.FieldUnchanged(OriginalModel(), issue.profile, issue.id) && this.FieldUnchanged(OriginalModel(), issue.profile, issue.relatedId) ? "warning" : "error"))
         for name in this.model.Profiles {
             for id, field in SettingsSchema.Fields {
                 try SettingsValue.Parse(field, this.model.GetFor(id, name))
                 catch as err
-                    issues.Push(Map("id", id, "profile", name, "message", err.Message, "severity", this.FieldUnchanged(baseline, name, id) ? "warning" : "error"))
+                    issues.Push(Map("id", id, "profile", name, "message", err.Message, "severity", this.FieldUnchanged(OriginalModel(), name, id) ? "warning" : "error"))
             }
             selected := this.model.profile
             try {
@@ -332,12 +339,12 @@ class SettingsSession {
                         for group in this.model.Groups(kind = "group-members" ? "characters" : "apps") {
                             try SettingsTables.Validate(kind, this.model.Rows(kind, group))
                             catch as err
-                                issues.Push(Map("id", kind, "profile", name, "message", err.Message, "severity", this.TableUnchanged(baseline, name, kind, group) ? "warning" : "error"))
+                                issues.Push(Map("id", kind, "profile", name, "message", err.Message, "severity", this.TableUnchanged(OriginalModel(), name, kind, group) ? "warning" : "error"))
                         }
                     } else {
                         try SettingsTables.Validate(kind, this.model.Rows(kind))
                         catch as err
-                            issues.Push(Map("id", kind, "profile", name, "message", err.Message, "severity", this.TableUnchanged(baseline, name, kind) ? "warning" : "error"))
+                            issues.Push(Map("id", kind, "profile", name, "message", err.Message, "severity", this.TableUnchanged(OriginalModel(), name, kind) ? "warning" : "error"))
                     }
                 }
                 events := this.model.Group("events", "Game Logs Monitoring")["monitoredEvents"]
@@ -352,7 +359,7 @@ class SettingsSession {
                             continue ; Existing sound references may be moved or absent.
                         try SettingsValue.Parse({kind: field["kind"], min: field.Get("min", 0), max: field.Get("max", 0), unit: field.Get("unit", "")}, events[id].Get(key, field["default"]))
                         catch as err
-                            issues.Push(Map("id", id ":" key, "profile", name, "message", err.Message, "severity", this.EventUnchanged(baseline, name, id) ? "warning" : "error"))
+                            issues.Push(Map("id", id ":" key, "profile", name, "message", err.Message, "severity", this.EventUnchanged(OriginalModel(), name, id) ? "warning" : "error"))
                     }
                 }
             } finally this.model.SelectProfile(selected)

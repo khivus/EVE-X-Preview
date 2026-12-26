@@ -176,3 +176,38 @@ SettingsGestureSearchTest() {
     AssertEqual(0, SettingsSchema.Search("does-not-exist-42").Length)
     AssertEqual(7, SettingsSchema.Pages.Length)
 }
+
+TestRunner.Register("Runtime loader preserves editor migration and leaves normalized files untouched", RuntimeMigrationTest)
+RuntimeMigrationTest() {
+    config := JSON.Load(default_JSON)
+    config["_Profiles"]["Other"] := SettingsModel.Clone(config["_Profiles"]["Default"])
+    config["_Profiles"]["Other"]["Extra"] := Map("unknown", ["Пример", 42])
+    config["LastUsedProfile"] := "Other"
+    expected := SettingsModel(config).config
+    actual := SettingsModel.PrepareRuntime(config, JSON.Load(default_JSON))
+    AssertDeepEqual(expected, actual)
+    AssertDeepEqual(expected, SettingsModel.PrepareRuntime(actual, JSON.Load(default_JSON)))
+    previous := A_WorkingDir, backups := SettingsBackup.Root, encoding := A_FileEncoding
+    folder := A_Temp "\runtime-config-" ProcessExist() "-" A_TickCount
+    DirCreate(folder)
+    try {
+        SetWorkingDir(folder)
+        FileEncoding("UTF-8")
+        SettingsBackup.Root := folder "\backups"
+        path := folder "\EVE-X-Preview.json"
+        FileAppend(JSON.Dump(actual), path, "UTF-8")
+        first := Load_JSONUnlocked(false)
+        FileSetTime("20240101120000", path)
+        modified := FileGetTime(path)
+        second := Load_JSONUnlocked(false)
+        AssertDeepEqual(first, second)
+        AssertEqual(modified, FileGetTime(path))
+        AssertFalse(FileExist(folder "\EVE-X-Preview.tmp.json"))
+        AssertTrue(SettingsBackup.LatestValid(folder) != "")
+    } finally {
+        SetWorkingDir(previous)
+        FileEncoding(encoding)
+        SettingsBackup.Root := backups
+        DirDelete(folder, true)
+    }
+}

@@ -46,11 +46,20 @@ class SettingsModel {
         return units
     }
 
+    ; The loader owns its merged tree. Only editing sessions need isolated
+    ; originals, undo history, profile origins and a saved change baseline.
+    static PrepareRuntime(config, defaults) {
+        CharacterList.Migrate(config)
+        migration := {base: this.Prototype, config: config, defaults: defaults}
+        migration.MigrateInheritance()
+        return config
+    }
+
     __New(config) {
         config := this.Clone(config)
         CharacterList.Migrate(config)
         this.original := this.Clone(config)
-        this.config := this.Clone(config)
+        this.config := config
         this.defaults := JSON.Load(default_JSON)
         this.profile := this.config["LastUsedProfile"]
         this.profileOrigins := Map()
@@ -59,7 +68,7 @@ class SettingsModel {
         this.undo := []
         this.MigrateInheritance()
         this.saved := JSON.Dump(this.config)
-        this.savedConfig := this.Clone(this.config)
+        this.savedConfig := JSON.Load(this.saved)
         this.countSnapshot := this.saved, this.changeCountCache := 0
     }
 
@@ -115,10 +124,12 @@ class SettingsModel {
             if !profile["DPS Monitoring"].Has("hideDPSForFocused")
                 profile["DPS Monitoring"]["hideDPSForFocused"] := !!effectiveLogs["supressForFocused"]
         }
-        snapshots := this.Clone(this.Profiles)
+        snapshots := 0
         for name, profile in this.Profiles {
             if profile.Get("SettingsSectionsVersion", 0) >= 1
                 continue
+            if !snapshots
+                snapshots := this.Clone(this.Profiles)
             backup := profile.Get("SettingsMigrationBackup", Map())
             for section, items in SettingsModel.Units() {
                 allDefault := name != "Default"
@@ -146,10 +157,12 @@ class SettingsModel {
         }
         ; The character filter now belongs to the same source as its list.
         ; Materialize mixed old sources so their effective values survive.
-        snapshots := this.Clone(this.Profiles)
+        snapshots := 0
         for name, profile in this.Profiles {
             if profile.Get("SettingsSectionsVersion", 0) >= 2
                 continue
+            if !snapshots
+                snapshots := this.Clone(this.Profiles)
             flags := profile["SettingsInheritance"]
             if name != "Default" && !!flags.Get("sources", 0) != !!flags.Get("monitored-characters", 0) {
                 logs := profile["Game Logs Monitoring"], backup := profile.Get("SettingsMigrationBackup", Map())
@@ -503,7 +516,15 @@ class SettingsModel {
     ; Check edited leaves against the same baseline used by Merge. Renames keep
     ; their old profile identity so live discovery/geometry is compared correctly.
     Conflicts(current) {
-        before := this.Clone(this.original), after := this.Clone(this.config), live := this.Clone(current), conflicts := []
+        ; Rename handling removes only profile keys. Nested values are
+        ; read-only during comparison, so isolate just the two map levels.
+        ComparisonCopy(tree) {
+            result := tree.Clone()
+            result["_Profiles"] := tree["_Profiles"].Clone()
+            return result
+        }
+        before := ComparisonCopy(this.original), after := ComparisonCopy(this.config)
+        live := ComparisonCopy(current), conflicts := []
         for name, origin in this.profileOrigins {
             if name = origin || !this.Profiles.Has(name)
                 continue

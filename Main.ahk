@@ -123,11 +123,13 @@ Load_JSONUnlocked(interactive := true) {
     ; Load default JSON (throws on failure)
     DJSON := JSON.Load(defaultPath)
     SettingsBackup.CollectMigrationBackups(A_WorkingDir)
-    SettingsBackup.SuggestedRepair := SettingsBackup.LatestValid(A_WorkingDir)
+    ; Only recovery needs to parse and validate backup candidates.
+    SettingsBackup.SuggestedRepair := ""
     firstEverLaunch := SettingsBackup.PrepareFirstRun(A_WorkingDir, !!FileExist(userPath))
 
     ; If user file doesn't exist -> create it from default and return
     if !FileExist(userPath) {
+        SettingsBackup.SuggestedRepair := SettingsBackup.LatestValid(A_WorkingDir)
         DJSON["RecoveryGuidancePending"] := firstEverLaunch
         ProgramLog.Add("Settings missing; creating defaults")
         FileAppend(JSON.Dump(DJSON, , "    "), userPath)
@@ -139,7 +141,8 @@ Load_JSONUnlocked(interactive := true) {
     SettingsBackup.Capture(userPath)
     ; Try reading & merging
     try {
-        UJSON := JSON.Load(FileRead(userPath))  ; may throw if corrupted
+        originalText := FileRead(userPath)
+        UJSON := JSON.Load(originalText)
 
         ; If you keep a version key in JSON, run migrations before merging
         if !DJSON.Has("settings_version")
@@ -166,13 +169,17 @@ Load_JSONUnlocked(interactive := true) {
         MigrateThumbnailNameSettings(UJSON)
         SettingsFonts.NormalizeLegacyDefaults(UJSON)
         _JSON := JsonMergeNoOverwrite(DJSON, UJSON)
-        _JSON := SettingsModel(_JSON).config
+        _JSON := SettingsModel.PrepareRuntime(_JSON, DJSON)
 
-        ; Atomic write: write to tmp file then move/rename to target
-        if FileExist(tmpPath)
-            FileDelete(tmpPath)
-        FileAppend(JSON.Dump(_JSON, , "    "), tmpPath)
-        FileMove(tmpPath, userPath, true)
+        ; Keep snapshots even on unchanged launches, but avoid replacing
+        ; the live file when normalization has nothing to persist.
+        normalized := JSON.Dump(_JSON, , "    ")
+        if !(normalized == originalText) {
+            if FileExist(tmpPath)
+                FileDelete(tmpPath)
+            FileAppend(normalized, tmpPath)
+            FileMove(tmpPath, userPath, true)
+        }
 
     } catch Error as e {
         ProgramLog.Error(e, "Loading or migrating settings")
@@ -180,6 +187,7 @@ Load_JSONUnlocked(interactive := true) {
             throw e
         MsgBox("Exception at " e.File ":" e.Line "`n" e.Message "`n" e.Extra)
         ; corrupted or other error: ask user and recreate from default if they agree
+        SettingsBackup.SuggestedRepair := SettingsBackup.LatestValid(A_WorkingDir)
         value := MsgBox("The settings file is corrupted.`nDo you want to create a new one?`nOld one will be backed up.`n`n" SettingsBackup.HelpText(A_WorkingDir),, "YesNo")
         if (value = "No") {
             ProgramLog.Add("Settings recovery declined; exiting")

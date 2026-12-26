@@ -33,7 +33,7 @@ class SettingsEditor {
         if !this.Exists(path)
             return this.Fallback("The modern settings editor is not installed beside EVE-X-Preview.")
         try {
-            if !this.Compatible(this.Probe(path))
+            if !this.CheckCompatibility(path)
                 return this.Fallback("The modern settings editor uses an incompatible bridge or schema version.")
             this.CloseCleanInternal()
             this.Launch(path)
@@ -71,6 +71,33 @@ class SettingsEditor {
         && value.Get("application", "") = "EVE-X-Preview-Settings"
         && value.Get("bridgeVersion", 0) = 1 && value.Get("schemaVersion", 0) = 1
     Compatible(value) => SettingsEditor.Compatible(value)
+
+    ; Cache only successful checks for this running installation. File ID
+    ; distinguishes atomic replacements with the same version and size.
+    CompanionIdentity(path) {
+        try {
+            file := FileOpen(path, "r")
+            info := Buffer(52)
+            if DllCall("GetFileInformationByHandle", "Ptr", file.Handle, "Ptr", info) {
+                ; BY_HANDLE_FILE_INFORMATION excludes access time from the key.
+                return path "|" NumGet(info, 28, "UInt") "|" NumGet(info, 44, "Int64")
+                    . "|" NumGet(info, 4, "Int64") "|" NumGet(info, 20, "Int64") "|" NumGet(info, 32, "Int64")
+            }
+        }
+        return ""
+    }
+
+    CheckCompatibility(path) {
+        identity := this.CompanionIdentity(path)
+        if identity != "" && this.owner.HasOwnProp("compatibleEditor") && this.owner.compatibleEditor == identity
+            return true
+        this.owner.compatibleEditor := ""
+        if !this.Compatible(this.Probe(path))
+            return false
+        if identity != "" && identity == this.CompanionIdentity(path)
+            this.owner.compatibleEditor := identity
+        return true
+    }
 
     Probe(path) {
         output := A_Temp "\EVE-X-Preview-probe-" ProcessExist() "-" A_TickCount "-" Random(10000, 99999) ".json"
@@ -120,6 +147,7 @@ class SettingsEditor {
         }
     }
     Fallback(reason) {
+        this.owner.compatibleEditor := ""
         this.owner.settingsEditorStatus := reason
         ProgramLog.Add(reason, "WARN")
         return this.BuiltIn()
