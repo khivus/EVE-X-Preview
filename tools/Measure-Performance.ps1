@@ -1,3 +1,16 @@
+<#
+.SYNOPSIS
+Measures runtime loading, editor service work, group entry and repeated cycling.
+.DESCRIPTION
+Run from the repository with AutoHotkey v2. Use -Source to compare a trusted
+checkout of an earlier revision with the same benchmark. Optional -Config
+is read only. The runner creates temporary copies under .vs and removes them
+when finished. Ten hidden windows simulate the last ten online group members.
+No focus changes are requested. Timings exclude actual Windows activation,
+rendering and .NET process startup.
+.EXAMPLE
+.\tools\Measure-Performance.ps1 -Source . -Config .\EVE-X-Preview.json
+#>
 param(
     [string]$Source = (Split-Path $PSScriptRoot),
     [string]$Config,
@@ -26,4 +39,3 @@ try {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }
 }
-
