@@ -892,6 +892,7 @@ Class Main_Class extends ThumbWindow {
     ; snapshots because focus retries can yield while a client logs out.
     GroupWindows() {
         live := Map(), logout := Map()
+        logout.CaseSense := "Off" ; OldTitle used case-insensitive equality.
         preserve := This.PreserveHotkeysOnLogout
         for hwnd in WinGetList(This.EVEExe) {
             try title := WinGetTitle(hwnd)
@@ -1162,8 +1163,6 @@ Class Main_Class extends ThumbWindow {
     }
 
 
-    ; Checks for OldTitle = title in all login screen windows
-    ; returns hwnd if found
     ShortcutTargetAvailable(title) => !!WinExist(title " " This.EVEExe)
     ShortcutScopeActive() => This.Global_Hotkeys || !!WinActive(This.EVEExe)
     ShortcutModifierDown(symbol, side) {

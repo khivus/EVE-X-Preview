@@ -258,3 +258,37 @@ GroupActivationTest() {
         DetectHiddenWindows(previousDetectHidden)
     }
 }
+
+TestRunner.Register("Group window index follows duplicate titles logout relog and closed HWNDs", GroupWindowIndexTest)
+GroupWindowIndexTest() {
+    hidden := A_DetectHiddenWindows, mode := A_TitleMatchMode
+    DetectHiddenWindows(true)
+    SetTitleMatchMode 3
+    app := GroupActivationFixture()
+    app.EVEExe := "ahk_pid " ProcessExist()
+    title := "EVE - Indexed " A_TickCount
+    a := Gui(, title), b := Gui(, title)
+    try {
+        AssertEqual(WinExist(title " " app.EVEExe), app.GroupWindows().live[title])
+        b.Destroy()
+        hwnd := a.Hwnd
+        AssertEqual(hwnd, app.GroupWindows().live[title])
+        app.ThumbWindows.%hwnd% := Map("Window", {OldTitle: title})
+        a.Title := "EVE"
+        AssertFalse(app.GroupWindows().live.Has(title))
+        AssertFalse(app.GroupWindows().logout.Has(title))
+        app.PreserveHotkeysOnLogout := true
+        AssertEqual(hwnd, app.GroupWindows().logout[StrLower(title)])
+        a.Title := title " B"
+        windows := app.GroupWindows()
+        AssertFalse(windows.logout.Has(title))
+        AssertEqual(hwnd, windows.live[title " B"])
+        a.Destroy()
+        AssertFalse(app.GroupWindows().live.Has(title " B"))
+    } finally {
+        try a.Destroy()
+        try b.Destroy()
+        DetectHiddenWindows(hidden)
+        SetTitleMatchMode mode
+    }
+}
