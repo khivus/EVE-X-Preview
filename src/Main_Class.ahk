@@ -888,30 +888,71 @@ Class Main_Class extends ThumbWindow {
         }
     }
 
-    CharacterGroupCycleAvailable(characters, keyName := "", *) {
-        if !This.ShortcutScopeActive() || !This.OnWinExist(characters, keyName)
-            return false
+    ; One snapshot per decision. HotIf and the callback take independent
+    ; snapshots because focus retries can yield while a client logs out.
+    GroupWindows() {
+        live := Map(), logout := Map()
+        preserve := This.PreserveHotkeysOnLogout
+        for hwnd in WinGetList(This.EVEExe) {
+            try title := WinGetTitle(hwnd)
+            catch TargetError
+                continue
+            ; WinExist with title mode 3 returns the topmost exact match.
+            if !live.Has(title)
+                live[title] := hwnd
+            if preserve && title == "EVE" && This.ThumbWindows.HasProp(hwnd) {
+                old := This.ThumbWindows.%hwnd%["Window"].OldTitle
+                if !logout.Has(old)
+                    logout[old] := hwnd
+            }
+        }
+        return {live: live, logout: logout}
+    }
+
+    GroupPresent(characters, windows) {
         for title in characters
-            if This.ShortcutTargetAvailable(title)
+            if windows.live.Has(title) || windows.logout.Has(title)
                 return true
-        ; Preserve logout shortcuts normally, but a group with no logged-in
-        ; character must yield to a usable first-available fallback.
+        return false
+    }
+
+    GroupInputBlocked() => This.activationHotkeysSuspended || HotkeyCapture.Active || This.SettingsEditingActive()
+
+    CharacterGroupCycleAvailable(characters, keyName := "", *) {
+        if !This.ShortcutScopeActive() || This.GroupInputBlocked()
+            return false
+        windows := This.GroupWindows()
+        return !This.DirectShortcutAvailable(keyName, windows) && This.CycleHasPriority(characters, keyName, windows)
+    }
+
+    CycleHasPriority(characters, keyName, windows) {
+        preserved := false
+        for title in characters {
+            if windows.live.Has(title)
+                return true
+            if windows.logout.Has(title)
+                preserved := true
+        }
+        if !preserved
+            return false
+        ; A group with only login screens yields to a first-available fallback.
         for name, group in This.Hotkey_Groups
             if This.ShortcutMatches(group.Get("FirstCharHotkey", ""), keyName)
-                && This.OnWinExist(group["Characters"], keyName)
+                && This.GroupPresent(group["Characters"], windows)
                 return false
         return true
     }
 
     FirstCharacterGroupAvailable(characters, keyName := "", *) {
-        if !This.ShortcutScopeActive() || !This.OnWinExist(characters, keyName)
+        if !This.ShortcutScopeActive() || This.GroupInputBlocked()
             return false
-        ; Resolve priority from current windows, independent of group names or
-        ; the order in which AHK's hotkey variants were registered.
+        windows := This.GroupWindows()
+        if This.DirectShortcutAvailable(keyName, windows) || !This.GroupPresent(characters, windows)
+            return false
         for name, group in This.Hotkey_Groups {
             for direction in ["ForwardsHotkey", "BackwardsHotkey"] {
                 if This.ShortcutMatches(group.Get(direction, ""), keyName)
-                    && This.CharacterGroupCycleAvailable(group["Characters"], keyName)
+                    && This.CycleHasPriority(group["Characters"], keyName, windows)
                     return false
             }
         }
@@ -919,12 +960,10 @@ Class Main_Class extends ThumbWindow {
     }
 
     ActivateFirstActiveCharInGroup(ArrInd, *) {
-        arr := This.HotkGroups[ArrInd]
-        length := arr.Length
-
+        windows := This.GroupWindows()
         found := false
-        loop length {
-            hwndEVE := WinExist(arr[A_Index] " ahk_exe exefile.exe")
+        for title in This.HotkGroups[ArrInd] {
+            hwndEVE := windows.live.Get(title, 0)
             if hwndEVE && This.IsWinAllowed(hwndEVE) {
                 found := true
                 break
@@ -961,24 +1000,22 @@ Class Main_Class extends ThumbWindow {
 
         index := DirectionHandler(direction, index, length)
     
-        if !This.OnWinExist(arr)
+        if This.GroupInputBlocked()
             return
-
-        Loop length { ; Using loop len instead of while to avoid infinite while
-            hwndEVE := WinExist(arr[index] " ahk_exe exefile.exe")
-            if hwndEVE && This.IsWinAllowed(hwndEVE)
+        windows := This.GroupWindows()
+        hwndEVE := 0
+        loop length {
+            title := arr[index]
+            candidate := windows.live.Get(title, 0)
+            if !candidate || !This.IsWinAllowed(candidate)
+                candidate := windows.logout.Get(title, 0)
+            if candidate && This.IsWinAllowed(candidate) {
+                hwndEVE := candidate
                 break
-            else if hwndTemp := This.hasMathcingOldTitle(arr[index]) {
-                if This.IsWinAllowed(hwndEVE) {
-                    hwndEVE := hwndTemp
-                    break
-                }
             }
-
             index := DirectionHandler(direction, index, length)
         }
-
-        if !This.IsWinAllowed(hwndEVE) ; Last check if loop leaked window there
+        if !hwndEVE
             return
 
         activated := false
@@ -1127,20 +1164,6 @@ Class Main_Class extends ThumbWindow {
 
     ; Checks for OldTitle = title in all login screen windows
     ; returns hwnd if found
-    hasMathcingOldTitle(title) {
-        if !This.PreserveHotkeysOnLogout
-            return
-
-        loginHWNDs := WinGetList("EVE ahk_exe exefile.exe")
-
-        for hwnd in loginHWNDs {
-            if This.ThumbWindows.HasProp(hwnd) && This.ThumbWindows.%hwnd%["Window"].OldTitle = title
-                return hwnd
-        }
-        return
-    }
-
-    ; Register QuickGroup Hotkey
     ShortcutTargetAvailable(title) => !!WinExist(title " " This.EVEExe)
     ShortcutScopeActive() => This.Global_Hotkeys || !!WinActive(This.EVEExe)
     ShortcutModifierDown(symbol, side) {
@@ -1181,28 +1204,19 @@ Class Main_Class extends ThumbWindow {
         return false
     }
 
-    DirectShortcutAvailable(keyName) {
+    DirectShortcutAvailable(keyName, windows := 0) {
         if This.activationHotkeysSuspended || keyName = "" || !This.ShortcutScopeActive()
             return false
-        incoming := HotkeyBindings.Parse(keyName)
+        ; Packs commonly reuse the same binding. Resolve modifiers once per
+        ; distinct spelling, but never cache key state across physical presses.
+        matches := Map()
         for item in This._Hotkeys
             for title, key in item {
-                if key = "" || !This.ShortcutTargetAvailable(title)
+                if key = ""
                     continue
-                binding := HotkeyBindings.Parse(HotkeyBindings.ForWindowSwitch(key, This.AutoWildcardWindowHotkeys))
-                if !HotkeyBindings.SameKey(binding.key, incoming.key) || binding.up != incoming.up
-                    continue
-                if IsObject(binding.prefix) && !GetKeyState(binding.prefix.name)
-                    continue
-                matches := true
-                for symbol, side in binding.mods {
-                    if (side && !This.ShortcutModifierDown(symbol, side))
-                        || (!side && !binding.wildcard && This.ShortcutModifierDown(symbol, 3)) {
-                        matches := false
-                        break
-                    }
-                }
-                if matches
+                if !matches.Has(key)
+                    matches[key] := This.ShortcutMatches(key, keyName)
+                if matches[key] && (windows ? windows.live.Has(title) : This.ShortcutTargetAvailable(title))
                     return true
             }
         return false
@@ -1399,20 +1413,9 @@ Class Main_Class extends ThumbWindow {
         return true
     }
 
-     ; To Check if atleast One Win stil Exist in the Array for the cycle groups hotkeys
     OnWinExist(Arr, keyName := "", *) {
-        if This.activationHotkeysSuspended || HotkeyCapture.Active || This.SettingsEditingActive() || This.DirectShortcutAvailable(keyName)
-            return false
-        for index, Name in Arr {
-            ; If ( WinExist("EVE - " Name " Ahk_Exe exefile.exe") && !This.SettingsEditingActive() && !This.PreserveHotkeysOnLogout) {
-            If (This.ShortcutTargetAvailable(Name) && !This.SettingsEditingActive()) {
-                return true
-            }
-            else if This.hasMathcingOldTitle(Name) && !This.SettingsEditingActive() {
-                return true
-            }
-        }
-        return false
+        return !This.GroupInputBlocked() && !This.DirectShortcutAvailable(keyName)
+            && This.GroupPresent(Arr, This.GroupWindows())
     }
 
     OnWinActive(Arr, keyName := "", *) {

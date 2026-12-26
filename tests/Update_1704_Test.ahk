@@ -1,6 +1,8 @@
 class Update1704ShortcutFixture extends DirectPriorityFixture {
     quickWindows := Map()
     targets := Map()
+    loggedOut := Map()
+    GroupWindows() => {live: this.targets, logout: this.loggedOut}
     trayRefreshes := 0
     utilities := 0
     QuickGroupTargetAvailable(hwnd) => this.quickWindows.Has(hwnd)
@@ -10,9 +12,7 @@ class Update1704ShortcutFixture extends DirectPriorityFixture {
 }
 
 class CharacterGroupPriorityFixture extends Update1704ShortcutFixture {
-    loggedOut := Map()
     scopeActive := true
-    hasMathcingOldTitle(title) => this.loggedOut.Get(title, 0)
     ShortcutScopeActive() => this.scopeActive
 }
 
@@ -670,4 +670,60 @@ Update1704MinimumDelayTest() {
         SetTimer(app.Save_Settings_Delay_Timer, 0)
         app.Dispose()
     }
+}
+
+class IndexedSwitchFixture extends CharacterGroupPriorityFixture {
+    selected := 0
+    success := true
+    IsWithinCycleHoldDelay() => false
+    ActivateEVEWindow(hwnd, *) {
+        this.selected := hwnd
+        return this.success
+    }
+}
+
+TestRunner.Register("Character group indexed selection preserves order and rechecks changes before dispatch", IndexedSwitchTest)
+IndexedSwitchTest() {
+    app := IndexedSwitchFixture()
+    app.DisabledChars := Map()
+    app.QuickGroupChars := Map()
+    app.KeepGroupsPositions := true
+    app.ResetPosAfterQuickGroupTrigger := false
+    app.KeepPosAfterQuickGroupTrigger := false
+    titles := [], bindings := []
+    loop 200 {
+        titles.Push("EVE - Test " A_Index)
+        bindings.Push(Map(titles[A_Index], "F14"))
+    }
+    app._Hotkeys := bindings
+    app.HotkGroups := [titles]
+    app.HotkGroupsInds := [0]
+    app.targets[titles[1]] := 11
+    AssertTrue(app.CharacterGroupCycleAvailable(titles, "*F13"))
+    app.targets.Delete(titles[1])
+    app.targets[titles[199]] := 19
+    app.targets[titles[200]] := 20
+    app.Cycle_Hotkey_Groups(1, "ForwardsHotkey")
+    AssertEqual(19, app.selected)
+    AssertEqual(199, app.HotkGroupsInds[1])
+    app.Cycle_Hotkey_Groups(1, "BackwardsHotkey")
+    AssertEqual(20, app.selected)
+    app.loggedOut[titles[2]] := 12
+    app.success := false
+    app.Cycle_Hotkey_Groups(1, "ForwardsHotkey")
+    AssertEqual(12, app.selected)
+    AssertEqual(200, app.HotkGroupsInds[1])
+    app.success := true
+    app.DisabledChars[12] := true
+    app.QuickGroupIgnoredInOtherGroups := true
+    app.QuickGroupChars[19] := titles[199]
+    app.Cycle_Hotkey_Groups(1, "ForwardsHotkey")
+    AssertEqual(20, app.selected)
+    app.selected := 0
+    app.targets.Clear()
+    app.Cycle_Hotkey_Groups(1, "ForwardsHotkey")
+    AssertEqual(0, app.selected)
+    app.targets[titles[1]] := 21
+    app.ActivateFirstActiveCharInGroup(1)
+    AssertEqual(21, app.selected)
 }
