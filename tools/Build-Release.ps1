@@ -62,7 +62,10 @@ if (-not $BuiltInOnly) {
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     $env:AVALONIA_TELEMETRY_OPTOUT = '1'
     $project = Join-Path $repository 'settings\EVE-X-Preview.Settings\EVE-X-Preview.Settings.csproj'
+    # Do not reuse intermediate apphost files from ordinary desktop builds.
+    $intermediate = Join-Path $cache ('publish-obj\' + [guid]::NewGuid().ToString('N'))
     $publish = @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
+        ('-p:IntermediateOutputPath=' + $intermediate + '/'), '-p:PublishSingleFile=true',
         '-p:PublishTrimmed=false', '-p:UseSharedCompilation=false',
         ('-p:SettingsHostPath=' + (Join-Path $destination 'EVE-X-Preview-SettingsHost.exe')), '-o', $destination)
     if ($NoRestore) { $publish += '--no-restore' }
@@ -86,6 +89,27 @@ if (-not $BuiltInOnly) {
     Move-Item -LiteralPath (Join-Path $destination 'EVE-X-Preview-SettingsHost.exe') -Destination (Join-Path $hostCache 'EVE-X-Preview-SettingsHost.exe')
     $looseDependencies = @(Get-ChildItem -LiteralPath $destination -File | Where-Object { $_.Extension -ne '.exe' })
     if ($looseDependencies.Count) { throw ('Unexpected loose dependencies in single-file package: ' + ($looseDependencies.Name -join ', ')) }
+    # Exercise the runtime's non-UI compatibility check on the actual package.
+    $editor = Join-Path $destination 'EVE-X-Preview-Settings.exe'
+    $response = Join-Path $hostCache 'probe.json'
+    $previousGuiErrors = $env:DOTNET_DISABLE_GUI_ERRORS
+    try {
+        $env:DOTNET_DISABLE_GUI_ERRORS = '1'
+        $probe = Start-Process -FilePath $editor -ArgumentList ('--probe "' + $response + '"') -WorkingDirectory $destination -WindowStyle Hidden -PassThru
+        if (!$probe.WaitForExit(15000)) {
+            $probe.Kill()
+            throw 'Packaged settings editor timed out during the compatibility check.'
+        }
+        if ($probe.ExitCode -ne 0 -or !(Test-Path -LiteralPath $response -PathType Leaf)) {
+            throw "Packaged settings editor failed the compatibility check (exit $($probe.ExitCode))."
+        }
+        $identity = Get-Content -LiteralPath $response -Raw | ConvertFrom-Json
+        if ($identity.application -ne 'EVE-X-Preview-Settings' -or $identity.bridgeVersion -ne 1 -or $identity.schemaVersion -ne 1) {
+            throw 'Packaged settings editor returned an incompatible handshake.'
+        }
+    } finally {
+        $env:DOTNET_DISABLE_GUI_ERRORS = $previousGuiErrors
+    }
     $assets = Get-ChildItem -LiteralPath $destination -File -Recurse
     [pscustomobject]@{
         Package = 'EVE-X-Preview-Settings.exe (single file)'
