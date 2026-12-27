@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## v1.7.1.4
+
+### Changed
+* Faster startup, profile switching and Settings loading with large configurations.
+* Character groups switch faster when many members are logged out. The runtime refreshes the list of available clients before activation.
+
 ## v1.7.1.3
 
 ### Changed
