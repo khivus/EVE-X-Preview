@@ -115,7 +115,7 @@ public sealed partial class MainWindow : Window
         connectionPoll.Tick += async (_, _) => {
             if(closing || busy || reconnecting || session.HasActiveModal || liveEdits.CurrentCount == 0)return;
             if(!session.Connected) {if(automaticReconnectFailures==0)await AutoReconnectAsync();return;}
-            try { await session.ReadAsync("snapshot");if(sectionId=="diagnostics")await RefreshPreviewStatusAsync(); } catch(Exception) { UpdateStatus();await AutoReconnectAsync(); }
+            try { await session.CheckConnectionAsync();if(sectionId=="diagnostics")await RefreshPreviewStatusAsync(); } catch(Exception) { UpdateStatus();await AutoReconnectAsync(); }
         };
         Closed += async (_, _) => {connectionPoll.Stop();updatePoll.Stop();instance.ActivationRequested -= ActivateRequested; await session.DisposeAsync(); };
         Opened += async (_, _) =>

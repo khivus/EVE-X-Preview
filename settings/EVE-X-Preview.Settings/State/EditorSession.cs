@@ -67,6 +67,8 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
             if (appliedAwaitingReconnect && (hello.Text("role") != "runtime" || hello.Int("pid") == restartingPid))
                 throw new BridgeException("not-ready", "Waiting for the previous EVE-X-Preview process to finish restarting. Your editor state is retained.");
             Role = hello.Text("role");
+            supportsStatus = hello.Int("supportsStatus") == 1;
+            compactClientState = hello.Int("compactClientState") == 1;
             if (Role == "runtime") runtimePid = hello.Int("pid");
             var contract = await transport.SendAsync("metadata", "", cancellation: cancellation);
             if (contract.Int("bridgeVersion") != 1 || contract.Int("schemaVersion") != 1)
@@ -81,7 +83,7 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
             skipRecoveryAfterConfirmedApply = false;
             Connected = true; Error = null;
             Validation = new();
-            Accept(await transport.SendAsync("client-state", SessionId, new JsonObject { ["dirty"] = HasLocalProtectedWork }, cancellation));
+            await SyncClientStateAsync(cancellation);
         }
         catch (Exception error) { Connected = false; Error = error.Message; throw; }
         finally { operations.Release(); Changed?.Invoke(); }
@@ -144,7 +146,7 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
     {
         if (!Connected) return;
         await operations.WaitAsync();
-        try { Accept(await transport.SendAsync("client-state", SessionId, new JsonObject { ["dirty"] = HasLocalProtectedWork })); }
+        try { await SyncClientStateAsync(); }
         catch (Exception error) { HandleError(error); }
         finally { operations.Release(); Changed?.Invoke(); }
     }
@@ -163,7 +165,7 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
                     throw;
                 }
             }
-            Accept(await transport.SendAsync("client-state",SessionId,new(){["dirty"]=HasLocalProtectedWork}));
+            await SyncClientStateAsync();
         } catch(Exception error) {HandleError(error);throw;}
         finally {
             try {
@@ -188,12 +190,30 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
         if (method == "sound" && arguments.Text("action") == "remove" && pending.Values.Any(edit => edit.Method == "sound" && edit.Arguments.Text("path").Equals(arguments.Text("path"), StringComparison.OrdinalIgnoreCase)))
             throw new BridgeException("pending-edit", "Correct or undo this sound's invalid gain before removing its library reference.");
         RequireConnection();
-        if(HasLocalProtectedWork)await transport.SendAsync("client-state",SessionId,new(){["dirty"]=true});
+        if (HasLocalProtectedWork) await SyncClientStateAsync();
         var result=await transport.SendAsync(method,SessionId,arguments.Copy());
         if(result["session"] is not null)Accept(result);
         else if(result["snapshot"] is JsonObject snapshot)Accept(snapshot);
         Error=null;return result;
     }
+    private bool compactClientState;
+    private async Task SyncClientStateAsync(CancellationToken cancellation = default)
+    {
+        var args = new JsonObject { ["dirty"] = HasLocalProtectedWork };
+        if (compactClientState) args["compact"] = true;
+        var result = await transport.SendAsync("client-state", SessionId, args, cancellation);
+        if (!compactClientState) { Accept(result); return; }
+        // The command changes only this flag. Keep the v1 recovery encoding numeric.
+        var dirty = result.Bool("clientDirty");
+        Snapshot["dirty"] = result.Bool("dirty");
+        Snapshot["clientDirty"] = dirty;
+        if (Snapshot["draft"] is JsonObject draft) draft["clientDirty"] = dirty ? 1 : 0;
+        if (recovery is JsonObject retained) retained["clientDirty"] = dirty ? 1 : 0;
+    }
+
+    private bool supportsStatus;
+    public Task<JsonObject> CheckConnectionAsync() => ReadAsync(supportsStatus ? "status" : "snapshot");
+
     public async Task<JsonObject> ReadAsync(string method, JsonObject? arguments = null)
     {
         await operations.WaitAsync();

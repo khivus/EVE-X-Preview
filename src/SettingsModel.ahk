@@ -68,24 +68,52 @@ class SettingsModel {
         this.undo := []
         this.MigrateInheritance()
         this.saved := JSON.Dump(this.config)
-        this.savedConfig := JSON.Load(this.saved)
-        this.countSnapshot := this.saved, this.changeCountCache := 0
+        this.savedConfig := this.Clone(this.config)
     }
 
-    static Clone(value) => IsObject(value) ? JSON.Load(JSON.Dump(value)) : value
-    static Equal(first, second) => JSON.Dump([first]) = JSON.Dump([second])
-    Clone(value) => SettingsModel.Clone(value)
-    Dirty => JSON.Dump(this.config) != this.saved
-    ChangeCount {
-        get {
-            current := JSON.Dump(this.config)
-            if current != this.countSnapshot {
-                this.changeCountCache := SettingsModel.CountChanges(this.savedConfig, this.config)
-                this.countSnapshot := current
-            }
-            return this.changeCountCache
+    ; JSON trees are dense. Keep native key types, order and independent nested containers.
+    static Clone(value) {
+        if !IsObject(value)
+            return value
+        if value is Map || value is Array {
+            copy := value.Clone()
+            for key, item in value
+                if IsObject(item)
+                    copy[key] := this.Clone(item)
+            return copy
         }
+        return JSON.Load(JSON.Dump(value))
     }
+
+    static Equal(first, second, exact := false) {
+        if Type(first) != Type(second)
+            return false
+        if !IsObject(first)
+            return Type(first) = "String" ? StrCompare(first, second, exact) = 0 : first = second
+        if first = second
+            return true
+        if first is Array {
+            if first.Length != second.Length
+                return false
+            for index, value in first
+                if !this.Equal(value, second[index], exact)
+                    return false
+            return true
+        }
+        if first is Map {
+            if first.Count != second.Count
+                return false
+            other := second.__Enum(2)
+            for key, value in first
+                if !other(&otherKey, &item) || StrCompare(key, otherKey, exact) || !this.Equal(value, item, exact)
+                    return false
+            return true
+        }
+        return JSON.Dump([first]) = JSON.Dump([second])
+    }
+    Clone(value) => SettingsModel.Clone(value)
+    Dirty => !SettingsModel.Equal(this.config, this.savedConfig)
+    ChangeCount => SettingsModel.CountChanges(this.savedConfig, this.config)
 
     static CountChanges(before, after) {
         if !(before is Map) || !(after is Map)
@@ -546,42 +574,41 @@ class SettingsModel {
     }
 
     static FindConflicts(before, after, current, path, result) {
-        if this.Equal(before, after) || this.Equal(after, current)
-            return
         if before is Map && after is Map && current is Map {
             for key, previous in before {
                 child := path = "" ? key : path "/" key
                 if !after.Has(key) {
                     if current.Has(key) && !this.Equal(previous, current[key])
                         result.Push(child)
-                } else if !this.Equal(previous, after[key]) {
-                    if !current.Has(key)
-                        result.Push(child)
-                    else
-                        this.FindConflicts(previous, after[key], current[key], child, result)
-                }
+                } else if current.Has(key)
+                    this.FindConflicts(previous, after[key], current[key], child, result)
+                else if !this.Equal(previous, after[key])
+                    result.Push(child)
             }
             for key, value in after
                 if !before.Has(key) && current.Has(key) && !this.Equal(value, current[key])
                     result.Push(path = "" ? key : path "/" key)
-        } else if !this.Equal(before, current)
+        } else if !this.Equal(before, after) && !this.Equal(after, current) && !this.Equal(before, current)
             result.Push(path)
     }
 
     static MergeChanged(before, after, current) {
-        if this.Equal(before, after)
-            return this.Clone(current)
-        if !(before is Map) || !(after is Map)
-            return this.Clone(after)
-        result := current is Map ? this.Clone(current) : Map()
+        return this.ApplyChanges(before, after, this.Clone(current))
+    }
+
+    static ApplyChanges(before, after, result) {
+        if !(before is Map) || !(after is Map) || !(result is Map)
+            return this.Equal(before, after) ? result : this.Clone(after)
         for key, value in before
             if !after.Has(key) && result.Has(key)
                 result.Delete(key)
         for key, value in after {
             if !before.Has(key)
                 result[key] := this.Clone(value)
+            else if result.Has(key)
+                result[key] := this.ApplyChanges(before[key], value, result[key])
             else if !this.Equal(before[key], value)
-                result[key] := result.Has(key) ? this.MergeChanged(before[key], value, result[key]) : this.Clone(value)
+                result[key] := this.Clone(value)
         }
         return result
     }

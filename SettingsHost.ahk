@@ -88,12 +88,15 @@ class SettingsHostOwner {
             if this.settingsBridge.RuntimeWindow()
                 throw SettingsServiceError("runtime-started", "EVE-X-Preview has started. Reconnect with your retained draft.")
             ; Detect changes made by another canonical host or a disk editor.
-            current := JSON.Load(FileRead(this.installation "\EVE-X-Preview.json"))
+            existing := FileRead(this.installation "\EVE-X-Preview.json")
+            current := JSON.Load(existing)
             if IsObject(this.settingsBridge.session) && this.settingsBridge.session.model.Conflicts(current).Length
                 throw SettingsServiceError("conflict", "The settings file changed while this offline draft was open.")
             if IsObject(this.settingsBridge.session)
                 this._JSON := this.settingsBridge.session.model.Merge(current)
             serialized := JSON.Dump(this._JSON,, "    ")
+            if existing == serialized
+                return
             destination := this.installation "\EVE-X-Preview.json"
             temporary := destination ".settings-host.tmp"
             file := FileOpen(temporary, "w", "UTF-8-RAW")

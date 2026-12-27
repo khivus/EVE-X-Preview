@@ -167,11 +167,38 @@ class HotkeyBindings {
         return moreA != moreB
     }
 
+    ; Unknown VKs can alias a named key by scan code. In that case retain
+    ; the exhaustive comparison, including original ordering of warnings.
+    static CandidateBuckets(entries) {
+        buckets := Map(), all := []
+        for i, entry in entries {
+            vk := entry.parsed.key.vk
+            if !vk {
+                loop entries.Length
+                    all.Push(A_Index)
+                return {all: all}
+            }
+            if vk >= 0xA0 && vk <= 0xA5
+                vk := 0x10 + (vk - 0xA0) // 2
+            if !buckets.Has(vk)
+                buckets[vk] := []
+            buckets[vk].Push(i)
+        }
+        byIndex := Map()
+        for vk, bucket in buckets
+            for i in bucket
+                byIndex[i] := bucket
+        return {byIndex: byIndex}
+    }
+
     static Conflicts(entries) {
+        candidates := this.CandidateBuckets(entries)
         result := Map()
         for i, entry in entries {
-            loop entries.Length - i {
-                other := entries[i + A_Index]
+            for j in (candidates.HasOwnProp("all") ? candidates.all : candidates.byIndex[i]) {
+                if j <= i
+                    continue
+                other := entries[j]
                 if !this.IsConflict(entry, other)
                     continue
                 if !result.Has(entry.id)
@@ -190,12 +217,14 @@ class HotkeyBindings {
 
     static ConflictGroups(entries) {
         ; Connected conflicting chords form one group, including key aliases.
+        candidates := this.CandidateBuckets(entries)
         parents := [], involved := Map()
         for index, entry in entries
             parents.Push(index)
         for index, entry in entries {
-            loop entries.Length - index {
-                other := index + A_Index
+            for other in (candidates.HasOwnProp("all") ? candidates.all : candidates.byIndex[index]) {
+                if other <= index
+                    continue
                 if !this.IsConflict(entry, entries[other])
                     continue
                 firstRoot := index, secondRoot := other

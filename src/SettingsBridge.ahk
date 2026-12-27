@@ -138,7 +138,7 @@ class SettingsBridge {
                 return 0
             started := ProgramLog.Start()
             this.senderPid := pid
-            try response := this.Handle(request)
+            try response := this.HandleWire(request)
             finally this.senderPid := 0
             ProgramLog.Finish("settings.dispatch", started)
             started := ProgramLog.Start()
@@ -156,7 +156,10 @@ class SettingsBridge {
         }
     }
 
-    Handle(request) {
+    ; The transport needs immutable JSON for both delivery and duplicate request
+    ; replay. Internal callers keep receiving native objects.
+    HandleWire(request) => this.Handle(request, true)
+    Handle(request, wire := false) {
         id := request is Map ? request.Get("id", "") : ""
         try {
             if !(request is Map) || !RegExMatch(id, "^[a-f0-9]{32}$")
@@ -169,12 +172,12 @@ class SettingsBridge {
             fingerprint := JSON.Dump(request)
             if this.cache.Has(id) {
                 cached := this.cache[id]
-                if cached.fingerprint != fingerprint || cached.pid != this.senderPid
+                if !(cached.fingerprint == fingerprint) || cached.pid != this.senderPid || cached.wire != wire
                     throw SettingsServiceError("invalid-request", "A request ID was reused for different settings data.")
                 return cached.response
             }
             if method = "hello"
-                data := Map("bridgeVersion", 1, "schemaVersion", 1, "role", this.role, "installation", this.installationId,
+                data := Map("bridgeVersion", 1, "supportsStatus", 1, "compactClientState", 1, "schemaVersion", 1, "role", this.role, "installation", this.installationId,
                     "ready", SettingsContract.Bool(this.ready), "pid", DllCall("GetCurrentProcessId"))
             else if method = "metadata"
                 data := SettingsContract.Export()
@@ -194,8 +197,11 @@ class SettingsBridge {
             response := Map("version", 1, "id", id, "ok", JSON.true, "data", data)
             ; Freeze response snapshots: later edits must not mutate the opaque
             ; recovery state attached to a previously acknowledged request ID.
-            bytes := StrPut(JSON.Dump(response), "UTF-8") + StrPut(fingerprint, "UTF-8")
-            this.cache[id] := {fingerprint: fingerprint, pid: this.senderPid, response: SettingsContract.Wire(response), bytes: bytes}
+            if wire
+                response := JSON.Dump(SettingsContract.JsonFlags(response))
+            bytes := StrPut(wire ? response : JSON.Dump(response), "UTF-8") + StrPut(fingerprint, "UTF-8")
+            this.cache[id] := {fingerprint: fingerprint, pid: this.senderPid, wire: wire,
+                response: wire ? response : SettingsContract.Wire(response), bytes: bytes}
             this.cacheOrder.Push(id)
             this.cacheBytes += bytes
             while this.cache.Count > 64 || (this.cacheBytes > SettingsBridge.MaxBytes * 4 && this.cache.Count > 1) {
@@ -206,8 +212,9 @@ class SettingsBridge {
             return response
         } catch as err {
             code := err is SettingsServiceError ? err.code : "validation"
-            return Map("version", 1, "id", id, "ok", JSON.false,
+            response := Map("version", 1, "id", id, "ok", JSON.false,
                 "error", Map("code", code, "message", err.Message, "details", err is SettingsServiceError ? err.details : []))
+            return wire ? JSON.Dump(SettingsContract.JsonFlags(response)) : response
         }
     }
 
@@ -248,9 +255,12 @@ class SettingsBridge {
     Dispatch(method, args) {
         model := this.session.model
         switch method {
+            case "status": return Map("session", this.session.id, "role", this.role)
             case "snapshot": return this.session.Snapshot()
             case "client-state":
                 this.session.clientDirty := !!args.Get("dirty", false)
+                if args.Get("compact", false)
+                    return Map("clientDirty", this.session.clientDirty, "dirty", this.session.Dirty)
             case "select-profile": model.SelectProfile(args.Get("name", ""))
             case "set":
                 id := args.Get("id", "")
@@ -368,7 +378,7 @@ class SettingsBridge {
 
     WriteResponse(id, response) {
         DirCreate(this.responseDir)
-        serialized := JSON.Dump(SettingsContract.JsonFlags(response))
+        serialized := response is String ? response : JSON.Dump(SettingsContract.JsonFlags(response))
         if StrPut(serialized, "UTF-8") > SettingsBridge.MaxBytes {
             response := Map("version", 1, "id", id, "ok", JSON.false,
                 "error", Map("code", "invalid-request", "message", "The settings response exceeds the 4 MiB bridge limit. Reduce the draft size before reconnecting.", "details", []))

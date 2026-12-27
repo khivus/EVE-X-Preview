@@ -31,7 +31,8 @@ public sealed partial class MainWindow
                 {
                     await session.AcceptPendingAsync(key);
                     if (!JsonNode.DeepEquals(before.Object("config"), session.Snapshot.Object("draft").Object("config"))) editHistory.Push(before);
-                    await session.ValidateAsync();
+                    // A newer edit to this field already scheduled its own validation.
+                    if (!timer.IsCancellationRequested) await session.ValidateAsync();
                 }
                 catch (Exception) { /* Field feedback owns validation errors; text stays editable. */ }
             }

@@ -29,8 +29,9 @@ class ResponseRetryOwner {
 class ResponseRetryBridge extends SettingsBridge {
     failedOnce := false
     WriteResponse(id, response) {
-        if !this.failedOnce && response.Get("ok", false) && response.Get("data", 0) is Map
-            && response["data"].Get("applied", false) {
+        envelope := response is String ? JSON.Load(response) : response
+        if !this.failedOnce && envelope.Get("ok", false) && envelope.Get("data", 0) is Map
+            && envelope["data"].Get("applied", false) {
             this.failedOnce := true
             throw Error("Fixture response write failed after the successful canonical save.")
         }

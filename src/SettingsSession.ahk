@@ -39,7 +39,6 @@ class SettingsSession {
         this.model.profileOrigins := SettingsModel.Clone(state["profileOrigins"])
         this.model.savedConfig := state.Has("baseline") ? SettingsModel.Clone(state["baseline"]) : JSON.Load(state["saved"])
         this.model.saved := JSON.Dump(this.model.savedConfig)
-        this.model.countSnapshot := ""
         this.model.undo := []
         for entry in state["undo"] {
             hydrated := {}
@@ -313,9 +312,19 @@ class SettingsSession {
         return this.Snapshot()
     }
 
-    Validate() {
+    Validate(force := false) {
         timing := ProgramLog.Start()
         issues := [], conflicts := this.model.Conflicts(this.owner._JSON)
+        ; In-place edits and recovery can bypass setter notifications. Compare the actual
+        ; draft before reusing issues. Live conflicts and client state are always fresh.
+        if !force && this.HasOwnProp("checkedDraft") {
+            cached := this.checkedDraft
+            if cached.model = this.model && cached.profile == this.model.profile
+                && SettingsModel.Equal(cached.config, this.model.config, true)
+                && SettingsModel.Equal(cached.origins, this.model.profileOrigins, true)
+                return Map("issues", SettingsModel.Clone(cached.issues), "conflicts", conflicts,
+                    "canApply", SettingsContract.Bool(!cached.errors && !conflicts.Length && !this.clientDirty))
+        }
         ; Only invalid values need a second model to classify legacy warnings.
         baseline := 0
         OriginalModel() {
@@ -374,6 +383,8 @@ class SettingsSession {
         hasErrors := false
         for issue in issues
             hasErrors := hasErrors || issue["severity"] = "error"
+        this.checkedDraft := {model: this.model, profile: this.model.profile, config: SettingsModel.Clone(this.model.config),
+            origins: SettingsModel.Clone(this.model.profileOrigins), issues: SettingsModel.Clone(issues), errors: hasErrors}
         ProgramLog.Finish("settings.validate", timing)
         return Map("issues", issues, "conflicts", conflicts, "canApply", SettingsContract.Bool(!hasErrors && !conflicts.Length && !this.clientDirty))
     }
@@ -413,7 +424,7 @@ class SettingsSession {
     }
 
     Apply() {
-        validation := this.Validate()
+        validation := this.Validate(true)
         if validation["conflicts"].Length
             throw SettingsServiceError("conflict", "Settings changed while this draft was open. Discard and reopen, or resolve the conflicting changes.", validation["conflicts"])
         if !validation["canApply"]

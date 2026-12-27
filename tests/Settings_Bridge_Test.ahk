@@ -51,12 +51,30 @@ SettingsBridgeEnvelopeTest() {
     AssertEqual("incompatible", bridge.Handle(Map("version", 2, "id", Format("{:032x}", 1), "method", "hello", "session", "", "arguments", Map()))["error"]["code"])
     hello := bridge.Handle(Map("version", 1, "id", Format("{:032x}", 2), "method", "hello", "session", "", "arguments", Map()))
     AssertTrue(hello["ok"])
+    AssertEqual(1, hello["data"]["supportsStatus"])
+    AssertEqual(1, hello["data"]["compactClientState"])
     begin := bridge.Handle(Map("version", 1, "id", Format("{:032x}", 3), "method", "begin", "session", "", "arguments", Map("clientPid", ProcessExist())))
     AssertTrue(begin["ok"])
     session := begin["data"]["session"]
+    probe := bridge.Handle(Map("version", 1, "id", SettingsBridge.NewId(), "method", "status", "session", session, "arguments", Map()))
+    AssertEqual(session, probe["data"]["session"])
+    AssertFalse(probe["data"].Has("draft"))
+    compact := bridge.Handle(Map("version", 1, "id", SettingsBridge.NewId(), "method", "client-state", "session", session, "arguments", Map("dirty", true, "compact", true)))
+    req := Map("version", 1, "id", SettingsBridge.NewId(), "method", "snapshot", "session", session, "arguments", Map())
+    original := bridge.HandleWire(req)
+    AssertTrue(JSON.Load(original)["data"]["dirty"])
+    AssertTrue(compact["data"]["clientDirty"])
+    AssertFalse(compact["data"].Has("draft"))
+    AssertFalse(bridge.session.Validate()["canApply"])
+    bridge.session.clientDirty := false
+    AssertEqual(original, bridge.HandleWire(req))
+    req["method"] := "status"
+    AssertEqual("invalid-request", JSON.Load(bridge.HandleWire(req))["error"]["code"])
+    AssertTrue(bridge.session.Validate()["canApply"])
     response := bridge.Handle(Map("version", 1, "id", Format("{:032x}", 4), "method", "client-state", "session", session, "arguments", Map("dirty", true)))
     AssertTrue(response["ok"])
     AssertTrue(bridge.session.Dirty)
+    AssertTrue(response["data"].Has("draft"))
     response := bridge.Handle(Map("version", 1, "id", Format("{:032x}", 5), "method", "end", "session", session, "arguments", Map("discard", false)))
     AssertEqual("busy", response["error"]["code"])
     response := bridge.Handle(Map("version", 1, "id", Format("{:032x}", 6), "method", "snapshot", "session", "stale", "arguments", Map()))
@@ -167,4 +185,26 @@ SettingsBridgeTestSend(bridge, senderHwnd, jsonText) {
     response := JSON.Load(FileRead(path, "UTF-8"))
     FileDelete(path)
     return response
+}
+
+TestRunner.Register("Stage one validation cache never masks conflicts or an in-place edit", StageValidationTest)
+StageValidationTest() {
+    owner := SettingsServiceFixture(JSON.Load(default_JSON))
+    owner._JSON["Extension"] := Map("rows", ["001", "A"])
+    session := SettingsSession(owner)
+    try {
+        session.model.config["Extension"]["rows"][1] := "01"
+        AssertTrue(session.Dirty)
+        session.Validate()
+        owner._JSON["Extension"]["rows"][1] := "002"
+        check := session.Validate()
+        AssertFalse(check["canApply"])
+        AssertEqual("Extension/rows", check["conflicts"][1])
+        owner._JSON["Extension"]["rows"][1] := "001"
+        AssertTrue(session.Validate()["canApply"])
+        session.model.config["_Profiles"]["Default"]["Thumbnails Behavior"]["ThumbnailPollingInterval"] := 0
+        AssertFalse(session.Validate()["canApply"])
+        AssertThrows(() => session.Apply())
+        AssertEqual("001", owner._JSON["Extension"]["rows"][1])
+    } finally session.Dispose()
 }
