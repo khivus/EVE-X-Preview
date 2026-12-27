@@ -136,10 +136,14 @@ class SettingsBridge {
             request := JSON.Load(payload)
             if !(request is Map) || !RegExMatch(request.Get("id", ""), "^[a-f0-9]{32}$")
                 return 0
+            started := ProgramLog.Start()
             this.senderPid := pid
             try response := this.Handle(request)
             finally this.senderPid := 0
+            ProgramLog.Finish("settings.dispatch", started)
+            started := ProgramLog.Start()
             this.WriteResponse(request["id"], response)
+            ProgramLog.Finish("settings.response", started)
             ; Synchronous SendMessage returns only after the response is flushed.
             if this.HasOwnProp("restartPending") && this.restartPending {
                 this.restartPending := false

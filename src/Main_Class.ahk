@@ -71,11 +71,16 @@ Class Main_Class extends ThumbWindow {
         ; Advertise startup before reading configuration so an offline editor
         ; hands its draft to this runtime instead of becoming a competing writer.
         This.settingsBridge := SettingsBridge(This)
+        phase := ProgramLog.Start()
         This._JSON := Load_JSON()
+        ProgramLog.Finish("configuration.load", phase)
         Localization.Initialize(This._JSON.Get("InterfaceLanguage", "en"))
         This.default_JSON := JSON.Load(default_JSON)
         This.runningProfile := This.LastUsedProfile
+        phase := ProgramLog.Start()
         EventAudioOutput.WarmUp()
+        ProgramLog.Finish("audio.warmup", phase)
+        phase := ProgramLog.Start()
        
         This.ProfileOverride()
         if This._JSON.Get("CollectStatistics", false)
@@ -298,9 +303,12 @@ Class Main_Class extends ThumbWindow {
         This.RegisterNonEVEGroups()
         This.BorderActive := 0
 
+        ProgramLog.Finish("startup.registration", phase)
+        phase := ProgramLog.Start()
         ; Trigger logs monitoring
         This.gameLogsMonitoring()
         This.startSystemTracking()
+        ProgramLog.Finish("monitoring.init", phase)
 
         This.ShowPostUpdateChangelog()
         if This._JSON.Has("HotkeyFeedbackOnStartup") {
@@ -604,8 +612,10 @@ Class Main_Class extends ThumbWindow {
             return
         This.previewTimerBusy := true
         started := A_TickCount
+        sample := ProgramLog.Start()
         try This.PollMainWindows()
         finally {
+            ProgramLog.Finish("windows.poll", sample)
             This.previewTimerBusy := false
             ProgramLog.SlowOperation("Window polling", started)
         }
@@ -1738,7 +1748,9 @@ Class Main_Class extends ThumbWindow {
                 break
             if !(hwnd := This.previewQueue.Next())
                 break
+            sample := ProgramLog.Start()
             This.ProcessQueuedPreview(hwnd)
+            ProgramLog.Finish("preview.create", sample)
         }
     }
 
@@ -2743,9 +2755,13 @@ Class Main_Class extends ThumbWindow {
             ProgramLog.Add("Saving settings; profile=" This.LastUsedProfile)
             if FileExist(tempPath)
                 FileDelete(tempPath)
+            sample := ProgramLog.Start()
             serializedSettings := JSON.Dump(This._JSON, , "    ")
+            ProgramLog.Finish("configuration.serialize", sample)
+            sample := ProgramLog.Start()
             FileAppend(serializedSettings, tempPath)
             FileMove(tempPath, savePath, 1)
+            ProgramLog.Finish("configuration.write", sample)
             ProgramLog.Add("Settings saved")
         } finally {
             Critical(previousCritical)
@@ -3262,7 +3278,9 @@ Class Main_Class extends ThumbWindow {
         This.monitoredChars[charName]["size"] := size
 
         suppressEvents := !This.eventMonitoringEnabled
+        sample := ProgramLog.Start()
         This.ReadGameLogUpdates(charName, suppressEvents, now, hwnd, suppressDisplay)
+        ProgramLog.Finish("combat.batch", sample)
     }
 
     RefreshCharacterDPS(meter, hwnd, now, suppressDisplay) {

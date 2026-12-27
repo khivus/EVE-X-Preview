@@ -314,6 +314,7 @@ class SettingsSession {
     }
 
     Validate() {
+        timing := ProgramLog.Start()
         issues := [], conflicts := this.model.Conflicts(this.owner._JSON)
         ; Only invalid values need a second model to classify legacy warnings.
         baseline := 0
@@ -373,6 +374,7 @@ class SettingsSession {
         hasErrors := false
         for issue in issues
             hasErrors := hasErrors || issue["severity"] = "error"
+        ProgramLog.Finish("settings.validate", timing)
         return Map("issues", issues, "conflicts", conflicts, "canApply", SettingsContract.Bool(!hasErrors && !conflicts.Length && !this.clientDirty))
     }
 
@@ -432,7 +434,9 @@ class SettingsSession {
             if conflicts.Length
                 throw SettingsServiceError("conflict", "Settings changed while this draft was open. Review the changed settings before applying.", conflicts)
             before := owner._JSON
+            timing := ProgramLog.Start()
             owner._JSON := model.Merge(before)
+            ProgramLog.Finish("settings.merge", timing)
             try owner.SaveJsonToFile()
             catch as err {
                 owner._JSON := before

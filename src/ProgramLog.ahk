@@ -15,6 +15,30 @@ class ProgramLog {
     static ActivityAt := A_TickCount
     static DisplayNotificationAt := Map()
 
+    ; Opt-in aggregate timings, with constant storage per operation.
+    static Profiling := EnvGet("EVE_X_PROFILE") = "1"
+    static Timings := Map()
+    static Start() {
+        if !this.Profiling
+            return 0
+        DllCall("QueryPerformanceCounter", "Int64*", &tick := 0)
+        return tick
+    }
+    static Finish(name, started) {
+        if !started || this.IsMemoryBackoff()
+            return
+        static frequency := FrequencyHz()
+        elapsed := (this.Start() - started) * 1000 / frequency
+        if !this.Timings.Has(name)
+            this.Timings[name] := {n: 0, total: 0, peak: 0}
+        t := this.Timings[name]
+        t.n++, t.total += elapsed, t.peak := Max(t.peak, elapsed)
+        FrequencyHz() {
+            DllCall("QueryPerformanceFrequency", "Int64*", &hz := 0)
+            return hz
+        }
+    }
+
     static Count(event) {
         if this.IsMemoryBackoff()
             return
@@ -38,6 +62,13 @@ class ProgramLog {
             return
         elapsed := now - this.ActivityAt
         this.ActivityAt := now
+        if this.Timings.Count {
+            samples := this.Timings
+            this.Timings := Map()
+            for name, t in samples
+                if t.n
+                    this.Add(Format("Timing {} n={} mean={:.3f}ms max={:.3f}ms", name, t.n, t.total/t.n, t.peak))
+        }
         if !this.Activity.Count
             return
         counts := this.Activity

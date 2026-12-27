@@ -14,38 +14,64 @@ SetWorkingDir(root)
 SettingsBackup.Root := root "\backups"
 if A_Args.Length
     MeasureLoad("local", FileRead(A_Args[1], "UTF-8"))
-for size in [20,50,100,200] {
+for spec in [[10,1,5],[50,3,20],[200,7,100],[1009,7,28],[5000,15,500],[10000,30,1000]] {
+    size := spec[1]
     config := JSON.Load(default_JSON)
     profile := config["_Profiles"]["Default"]
     titles := [], keys := [], windows := []
     loop size {
         title := "EVE - Perf " A_Index
         titles.Push(title)
-        keys.Push(Map(title, "F14"))
+        if A_Index <= spec[3]
+            keys.Push(Map(title, "F14"))
         if A_Index > size - 10
             windows.Push(Gui(, title))
     }
     profile["Hotkeys Settings"]["CharacterHotkeys"] := keys
     profile["Hotkey Groups"] := Map("Pack", Map("Characters", titles, "ForwardsHotkey", "F13", "BackwardsHotkey", "", "FirstCharHotkey", ""))
-    loop 5
-        config["_Profiles"]["Pack" A_Index] := profile
+    loop spec[2]-1
+        config["_Profiles"]["Pack" A_Index] := JSON.Load(default_JSON)["_Profiles"]["Default"]
     MeasureLoad("group-" size, JSON.Dump(config))
     app := PerfRuntime(config, titles)
+    if HasMethod(app,"IndexDirectShortcuts")
+        app.IndexDirectShortcuts()
+    if size = 200 {
+        group := Map("exe", [], "title", [])
+        loop 250 {
+            group["exe"].Push("AbsentApplication" A_Index ".exe")
+            group["title"].Push("")
+        }
+        SplitPath(A_AhkPath, &processName)
+        group["exe"].Push(processName)
+        group["title"].Push(windows[1].Title)
+        app.NonEVEGroupsL := [group]
+        app.NonEVEGroupsInds := [0]
+        start := PerfNow()
+        loop 10 {
+            app.selected := 0
+            app.CycleNonEVEGroups(1,"Forward")
+            if !app.selected
+                throw Error("No matching application")
+        }
+        FileAppend(Format("non-EVE 250 mean={:.2f} ms", (PerfNow()-start)/10) "`n","*")
+    }
     for preserve in [0,1] {
         app.PreserveHotkeysOnLogout := preserve
-        for scenario in ["entry", "cycle"] {
+        for scenario in ["entry", "cycle", "reverse"] {
             samples := ""
             app.foreground := 0
             loop 31 {
                 app.selected := 0
                 start := PerfNow()
                 if app.CharacterGroupCycleAvailable(titles, "*F13")
-                    app.Cycle_Hotkey_Groups(1, "ForwardsHotkey")
+                    app.Cycle_Hotkey_Groups(1, scenario = "reverse" ? "BackwardsHotkey" : "ForwardsHotkey")
                 elapsed := PerfNow() - start
                 expected := scenario = "entry" ? 1 : Mod(A_Index - 1, windows.Length) + 1
+                if scenario = "reverse"
+                    expected := windows.Length + 1 - expected
                 if app.selected != windows[expected].Hwnd
                     throw Error("Incorrect target " app.selected)
-                if scenario = "cycle"
+                if scenario != "entry"
                     app.foreground := app.selected
                 if A_Index > 1
                     samples .= elapsed "`n"
@@ -89,6 +115,35 @@ MeasureLoad(label, data) {
                 JSON.Dump(SettingsContract.JsonFlags(response))
             }
             timings .= (PerfNow() - started) "`n"
+            if label = "local" && A_Index = 1 {
+                for method in ["status", "snapshot"] {
+                    started := PerfNow()
+                    response := bridge.Handle(Map("id", SettingsBridge.NewId(), "version", 1, "method", method,
+                        "arguments", Map(), "session", bridge.session.id))
+                    if !response.Has("error") {
+                        bytes := StrPut(JSON.Dump(SettingsContract.JsonFlags(response)), "UTF-8")
+                        FileAppend(Format("{} {:.2f} ms {} bytes",method,PerfNow()-started,bytes) "`n","*")
+                    }
+                }
+                model := bridge.session.model
+                for name, group in model.Groups("characters") {
+                    if group["Characters"].Length < 100
+                        continue
+                    rows := model.Rows("group-members",name)
+                    rows[1][1] := "Benchmark synthetic change"
+                    bridge.session.Rows("group-members",name,rows)
+                    started := PerfNow()
+                    validation := bridge.session.Validate()
+                    validated := PerfNow()
+                    model.Conflicts(state)
+                    compared := PerfNow()
+                    merged := model.Merge(state)
+                    if merged["_Profiles"][model.profile]["Hotkey Groups"][name]["Characters"][1] != "EVE - Benchmark synthetic change"
+                        throw Error("Merge lost the test edit")
+                    FileAppend(Format("dirty validate={:.2f} conflicts={:.2f} merge={:.2f} ms", validated-started,compared-validated,PerfNow()-compared) "`n","*")
+                    break
+                }
+            }
             bridge.Dispose()
         }
         FileAppend(Format("editor service {} median={:.2f} ms", label, StrSplit(Sort(RTrim(timings,"`n"),"N"),"`n")[2]) "`n","*")
@@ -111,5 +166,6 @@ class PerfRuntime extends Main_Class {
     SettingsEditingActive() => false
     IsWithinCycleHoldDelay() => false
     _GetForegroundHwnd() => this.foreground
+    ActivateNonEVE(exe, title, *) => this.selected := WinExist(title " ahk_exe " exe)
     ActivateEVEWindow(hwnd, *) => this.selected := hwnd
 }
