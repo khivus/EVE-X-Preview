@@ -3,8 +3,14 @@
 ## v1.7.1.4
 
 ### Changed
-* Faster startup, profile switching and Settings loading with large configurations.
-* Character groups switch faster when many members are logged out. The runtime refreshes the list of available clients before activation.
+* EVE-X-Preview starts and switches profiles faster with large configurations.
+* Cycling through character groups and jumping to the first available character are faster when most members are logged out. The app checks which clients are available again before switching.
+* Large non-EVE application groups switch faster, especially when many applications are closed.
+* Settings opens faster and spends less time checking and applying changes. The modern editor also uses less processing time while idle.
+* Large batches of thumbnails start in smaller groups to keep the app responsive. Save Client Positions now runs in the background while minimized clients are restored.
+
+### Fixed
+* A missing window title in a non-EVE group could prevent switching to another available window. Switching now checks both the application and the window title.
 
 ## v1.7.1.3
 
