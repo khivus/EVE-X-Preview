@@ -20,6 +20,12 @@ internal static class Program
         {
             if (args.Length == 2 && args[0] == "--probe")
             {
+                if (EmbeddedSchema.Read() is { } schema)
+                {
+                    var host = BundledSettingsHost.Extract() ?? throw new InvalidDataException("Missing settings engine");
+                    if (System.Diagnostics.FileVersionInfo.GetVersionInfo(host).FileVersion != schema.Text("version"))
+                        throw new InvalidDataException("Settings engine version mismatch");
+                }
                 var path = Path.GetFullPath(args[1]);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var temporary = path + "." + Environment.ProcessId + ".tmp";

@@ -39,6 +39,7 @@ if A_IsCompiled && DirExist(A_ScriptDir "\.EVE-X-Preview-update") {
 #Include "src/SettingsModel.ahk"
 #Include "src/SettingsTables.ahk"
 #Include "src/SettingsContract.ahk"
+#Include "src/SettingsStore.ahk"
 #Include "src/SettingsSession.ahk"
 #Include "src/SettingsBridge.ahk"
 #Include "src/SettingsEditor.ahk"
@@ -104,10 +105,14 @@ if !__EVE_X_PREVIEW_TESTING__ {
 
 
 ; Improved settings loader
-Load_JSON() {
+Load_JSON(owner := 0) {
     lock := SettingsFileLock(A_ScriptDir)
-    try return Load_JSONUnlocked()
-    finally lock.Dispose()
+    try {
+        config := Load_JSONUnlocked()
+        if owner
+            owner.settingsBaseline := SettingsStore.Read(A_WorkingDir "\EVE-X-Preview.json")
+        return config
+    } finally lock.Dispose()
 }
 
 Load_JSONUnlocked(interactive := true) {

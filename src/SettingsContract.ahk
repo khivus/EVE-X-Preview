@@ -86,7 +86,7 @@ class SettingsContract {
         return result
     }
 
-    static Export() {
+    static Export(portable := false) {
         defaults := JSON.Load(default_JSON), sections := [], fields := [], tables := [], events := [], commands := this.Commands()
         for section in SettingsSchema.Sections {
             entry := Map("id", section.id, "page", section.page, "title", section.title, "icon", SettingsSchema.Icons[section.id], "pageIcon", SettingsSchema.PageIcons[section.page], "help", section.help,
@@ -111,7 +111,7 @@ class SettingsContract {
             for id in ids
                 events.Push(Map("id", id, "label", SettingsEventTable.Names[id], "category", category))
         return Map("bridgeVersion", this.BridgeVersion, "schemaVersion", this.SchemaVersion, "pages", SettingsSchema.Pages.Clone(),
-            "sections", sections, "fields", fields, "tables", tables, "events", events, "commands", commands, "fonts", SettingsFonts.Names().Clone(),
+            "sections", sections, "fields", fields, "tables", tables, "events", events, "commands", commands, "fonts", portable ? [] : SettingsFonts.Names().Clone(),
             "gestures", this.Wire(SettingsTables.GestureOptions), "themes", SettingsPalettes.Export(), "translations", Localization.Messages)
     }
 }

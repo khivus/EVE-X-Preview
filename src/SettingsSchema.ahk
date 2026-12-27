@@ -235,6 +235,8 @@ class SettingsSchema {
             global: shared, section: section.id, page: section.page, dependency: "", choices: []}
         if help = ""
             field.help := SettingsTooltips.Description(id)
+        if this.Fields.Has(id)
+            throw Error("Duplicate setting " id)
         this.Fields[id] := field
         section.fields.Push(id)
     }

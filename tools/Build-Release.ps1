@@ -26,6 +26,15 @@ $versionSource = Join-Path $repository 'Version.ahk'
 $versionMatch = [regex]::Match([IO.File]::ReadAllText($versionSource), 'ReleaseVersion := "([0-9]+(?:\.[0-9]+){3})"')
 if (-not $versionMatch.Success) { throw "Missing release version in $versionSource" }
 $expectedVersion = [version]$versionMatch.Groups[1].Value
+if (-not $BuiltInOnly) {
+    $schemaDir = Join-Path $repository ('.vs\build\metadata\' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $schemaDir -Force | Out-Null
+    $schema = Join-Path $schemaDir 'schema.json'
+    $exporter = Join-Path $PSScriptRoot 'Export-SettingsSchema.ahk'
+    $export = Start-Process $runtime -ArgumentList ('/ErrorStdOut "' + $exporter + '" "' + $schema + '"') -WindowStyle Hidden -PassThru -Wait -RedirectStandardError "$schema.err"
+    if ($export.ExitCode -or !(Test-Path $schema)) { throw (Get-Content "$schema.err" -Raw) }
+    if (!(Get-Item $schema).Length) { throw 'Settings metadata is empty.' }
+}
 $packages = @(
     @{ Source = 'Main.ahk'; Name = 'EVE-X-Preview.exe' },
     @{ Source = 'Updater.ahk'; Name = 'EVE-X-Preview-Updater.exe' }
@@ -67,7 +76,7 @@ if (-not $BuiltInOnly) {
     $publish = @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
         ('-p:IntermediateOutputPath=' + $intermediate + '/'), '-p:PublishSingleFile=true',
         '-p:PublishTrimmed=false', '-p:UseSharedCompilation=false',
-        ('-p:SettingsHostPath=' + (Join-Path $destination 'EVE-X-Preview-SettingsHost.exe')), '-o', $destination)
+        ('-p:SettingsSchemaPath=' + $schema), ('-p:SettingsHostPath=' + (Join-Path $destination 'EVE-X-Preview-SettingsHost.exe')), '-o', $destination)
     if ($NoRestore) { $publish += '--no-restore' }
     & $DotNetPath @publish
     if ($LASTEXITCODE -ne 0) { throw "Settings companion publish failed: $LASTEXITCODE" }

@@ -29,8 +29,10 @@ public sealed class BridgeTransport : IBridgeTransport
     private long uncertainApplyServerStart;
     public bool HasUncertainApply => uncertainApplyId is not null;
     public bool RuntimeAvailable => Find("runtime") != 0;
-    public BridgeTransport(string installation)
+    private readonly bool engine;
+    public BridgeTransport(string installation, bool engine = false)
     {
+        this.engine = engine;
         this.installation = InstallationIdentity.Normalize(installation);
         identity = InstallationIdentity.Hash(installation);
         responseDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EVE-X-Preview", "IPC", identity);
@@ -38,8 +40,8 @@ public sealed class BridgeTransport : IBridgeTransport
     private nint Find(string role) => Native.FindWindow(null, $"EVE-X-Preview.SettingsBridge/1/{identity}/{role}");
     public async Task EnsureAvailableAsync(CancellationToken cancellation = default)
     {
-        endpoint = Find("runtime");
-        if (endpoint == 0) endpoint = Find("offline");
+        endpoint = engine ? Find("engine") : Find("runtime");
+        if (!engine && endpoint == 0) endpoint = Find("offline");
         if (endpoint == 0)
         {
             if (offline is null || offline.HasExited) offline = StartOfflineHost();
@@ -47,8 +49,8 @@ public sealed class BridgeTransport : IBridgeTransport
             while (watch.Elapsed < TimeSpan.FromSeconds(12))
             {
                 cancellation.ThrowIfCancellationRequested();
-                endpoint = Find("runtime");
-                if (endpoint == 0) endpoint = Find("offline");
+                endpoint = engine ? Find("engine") : Find("runtime");
+                if (!engine && endpoint == 0) endpoint = Find("offline");
                 if (endpoint != 0) break;
                 if (offline.HasExited) throw new BridgeException("disconnected", "The canonical settings host could not start. Open the internal editor or verify the AutoHotkey installation.");
                 await Task.Delay(150, cancellation);
@@ -89,6 +91,7 @@ public sealed class BridgeTransport : IBridgeTransport
             start = new ProcessStartInfo(interpreter);
             start.ArgumentList.Add("/ErrorStdOut"); start.ArgumentList.Add(script);
         }
+        if (engine) { start.ArgumentList.Add("--engine"); start.ArgumentList.Add("2"); }
         start.ArgumentList.Add("--parent"); start.ArgumentList.Add(Environment.ProcessId.ToString());
         start.ArgumentList.Add("--installation");start.ArgumentList.Add(installation);
         start.UseShellExecute = false; start.CreateNoWindow = true; start.WindowStyle = ProcessWindowStyle.Hidden; start.WorkingDirectory = installation;
@@ -219,7 +222,7 @@ public sealed class BridgeTransport : IBridgeTransport
     {
         if (uncertainApplyBytes is null || uncertainApplyEndpoint == 0) return false;
         Native.GetWindowThreadProcessId(uncertainApplyEndpoint, out var pid);
-        if (pid != uncertainApplyServerPid || (Find("runtime") != uncertainApplyEndpoint && Find("offline") != uncertainApplyEndpoint)) return false;
+        if (pid != uncertainApplyServerPid || (Find("runtime") != uncertainApplyEndpoint && Find("offline") != uncertainApplyEndpoint && Find("engine") != uncertainApplyEndpoint)) return false;
         try
         {
             using var server = Process.GetProcessById(checked((int)pid));

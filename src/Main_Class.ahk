@@ -73,7 +73,7 @@ Class Main_Class extends ThumbWindow {
         ; hands its draft to this runtime instead of becoming a competing writer.
         This.settingsBridge := SettingsBridge(This)
         phase := ProgramLog.Start()
-        This._JSON := Load_JSON()
+        This._JSON := Load_JSON(This)
         ProgramLog.Finish("configuration.load", phase)
         Localization.Initialize(This._JSON.Get("InterfaceLanguage", "en"))
         This.default_JSON := JSON.Load(default_JSON)
@@ -2947,6 +2947,7 @@ Class Main_Class extends ThumbWindow {
     }
 
     SaveJsonToFile(savePath := "", snapshot := 0, prepared := "") {
+        canonical := savePath = "" && This.HasOwnProp("settingsBaseline")
         if savePath = ""
             savePath := A_ScriptDir "\EVE-X-Preview.json"
         lock := SettingsFileLock(A_ScriptDir)
@@ -2962,12 +2963,19 @@ Class Main_Class extends ThumbWindow {
                 ? prepared : JSON.Dump(This._JSON, , "    ")
             ProgramLog.Finish("configuration.serialize", sample)
             sample := ProgramLog.Start()
-            unchanged := false
-            try unchanged := FileRead(savePath, "UTF-8") == serializedSettings
-            if !unchanged {
-                FileAppend(serializedSettings, tempPath)
-                FileMove(tempPath, savePath, 1)
+            existed := !!FileExist(savePath)
+            disk := canonical || existed ? SettingsStore.Read(savePath) : ""
+            output := serializedSettings
+            if canonical {
+                if This.HasOwnProp("commitDisk") {
+                    if !(This.commitDisk == disk)
+                        throw SettingsServiceError("conflict", "The configuration changed during Apply.")
+                } else if !(disk == This.settingsBaseline)
+                    output := JSON.Dump(SettingsStore.Reconcile(This.settingsBaseline, This._JSON, disk), , "    ")
             }
+            SettingsStore.Replace(savePath, output, disk, existed)
+            if canonical
+                This.settingsBaseline := serializedSettings
             ProgramLog.Finish("configuration.write", sample)
             ProgramLog.Add("Settings saved")
         } finally {

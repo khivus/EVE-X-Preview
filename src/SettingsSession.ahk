@@ -439,14 +439,22 @@ class SettingsSession {
 
     static Commit(owner, model) {
         previousCritical := A_IsCritical
+        coordinated := owner.HasOwnProp("settingsBaseline")
+        if coordinated
+            lock := SettingsFileLock(A_ScriptDir)
         Critical(true)
         try {
-            conflicts := model.Conflicts(owner._JSON)
+            live := owner._JSON
+            if coordinated {
+                owner.commitDisk := SettingsStore.Read(A_ScriptDir "\EVE-X-Preview.json")
+                live := SettingsStore.Reconcile(owner.settingsBaseline, live, owner.commitDisk)
+            }
+            conflicts := model.Conflicts(live)
             if conflicts.Length
                 throw SettingsServiceError("conflict", "Settings changed while this draft was open. Review the changed settings before applying.", conflicts)
             before := owner._JSON
             timing := ProgramLog.Start()
-            owner._JSON := model.Merge(before)
+            owner._JSON := model.Merge(live)
             ProgramLog.Finish("settings.merge", timing)
             try owner.SaveJsonToFile()
             catch as err {
@@ -455,7 +463,14 @@ class SettingsSession {
                     throw err
                 throw SettingsServiceError("save-failed", "Settings could not be saved. Your draft is still open. " err.Message)
             }
-        } finally Critical(previousCritical)
+        } finally {
+            if coordinated {
+                if owner.HasOwnProp("commitDisk")
+                    owner.DeleteProp("commitDisk")
+                lock.Dispose()
+            }
+            Critical(previousCritical)
+        }
     }
 
     Facade() {

@@ -9,7 +9,7 @@ global __EVE_X_PREVIEW_TESTING__ := true
 
 Persistent
 FileEncoding("UTF-8")
-parentPid := 0, hostInstallation := A_ScriptDir
+engine := false, parentPid := 0, hostInstallation := A_ScriptDir
 if Mod(A_Args.Length, 2)
     ExitApp(2)
 index := 1
@@ -17,6 +17,8 @@ while index <= A_Args.Length {
     option := A_Args[index], value := A_Args[index + 1]
     if option = "--parent" && RegExMatch(value, "^[1-9][0-9]{0,9}$")
         parentPid := Integer(value)
+    else if option = "--engine" && value = "2"
+        engine := true
     else if option = "--installation" && DirExist(value)
         hostInstallation := SettingsBridge.NormalizeInstallation(value)
     else
@@ -30,14 +32,14 @@ try {
     if SettingsBridge.ProcessUser(parentPid) != SettingsBridge.ProcessUser(DllCall("GetCurrentProcessId"))
         ExitApp(2)
     ProgramLog.Init()
-    hostOwner := SettingsHostOwner(parentPid, hostInstallation)
+    hostOwner := SettingsHostOwner(parentPid, hostInstallation, engine)
 } catch as err {
     try ProgramLog.Error(err, "Offline settings host initialization")
     ExitApp(2)
 }
 
 class SettingsHostOwner {
-    __New(parentPid, installation := A_ScriptDir) {
+    __New(parentPid, installation := A_ScriptDir, engine := false) {
         this.installation := installation
         this.parentPid := parentPid
         this.parentHandle := DllCall("OpenProcess", "UInt", 0x100000, "Int", false, "UInt", parentPid, "Ptr")
@@ -48,18 +50,19 @@ class SettingsHostOwner {
             throw OSError()
         if A_LastError = 183
             ExitApp()
-        this.settingsBridge := SettingsBridge(this, "offline", installation)
-        ; If a runtime is already starting, let the editor discover that endpoint.
-        if this.settingsBridge.RuntimeWindow()
-            ExitApp()
-        lock := SettingsFileLock(A_ScriptDir)
+        this.engine := engine
+        this.settingsBridge := SettingsBridge(this, engine ? "engine" : "offline", installation)
+        lock := SettingsFileLock(installation)
         try {
-            if this.settingsBridge.RuntimeWindow()
-                ExitApp()
-            this._JSON := Load_JSONUnlocked(false)
+            if this.settingsBridge.RuntimeWindow() {
+                if !engine
+                    ExitApp()
+                ; An online session receives its canonical baseline from the runtime.
+                this._JSON := JSON.Load(default_JSON)
+            } else
+                this._JSON := Load_JSONUnlocked(false)
         } finally lock.Dispose()
         Localization.Initialize(this._JSON.Get("InterfaceLanguage", "en"), installation)
-        EventAudioOutput.WarmUp()
         this.settingsBridge.ready := true
         this.timer := ObjBindMethod(this, "CheckParent")
         SetTimer(this.timer, 500)
@@ -73,6 +76,8 @@ class SettingsHostOwner {
             return
         if DllCall("WaitForSingleObject", "Ptr", this.parentHandle, "UInt", 0, "UInt") != 0x102
             ExitApp()
+        if this.engine
+            return
         ; Keep the endpoint just long enough for the editor to receive
         ; runtime-started and reconnect using its opaque canonical snapshot.
         if this.settingsBridge.RuntimeWindow() {
@@ -83,7 +88,7 @@ class SettingsHostOwner {
         }
     }
     SaveJsonToFile(*) {
-        lock := SettingsFileLock(A_ScriptDir)
+        lock := SettingsFileLock(this.installation)
         try {
             if this.settingsBridge.RuntimeWindow()
                 throw SettingsServiceError("runtime-started", "EVE-X-Preview has started. Reconnect with your retained draft.")
@@ -98,16 +103,7 @@ class SettingsHostOwner {
             if existing == serialized
                 return
             destination := this.installation "\EVE-X-Preview.json"
-            temporary := destination ".settings-host.tmp"
-            file := FileOpen(temporary, "w", "UTF-8-RAW")
-            if !file
-                throw OSError()
-            try {
-                file.Write(serialized)
-                if !DllCall("FlushFileBuffers", "Ptr", file.Handle)
-                    throw OSError()
-            } finally file.Close()
-            FileMove(temporary, destination, true)
+            SettingsStore.Replace(destination, serialized, existing)
         } finally lock.Dispose()
     }
 }
