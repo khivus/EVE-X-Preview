@@ -36,6 +36,14 @@ class EventSoundMixer {
                 return false
             if !now
                 now := DllCall("GetTickCount64", "UInt64")
+            ; Configure can increase the timeout. Keep every timestamp that
+            ; could still be relevant at the maximum supported setting.
+            if this.lastStarted.Count >= 64 && (!this.HasOwnProp("nextSweep") || now >= this.nextSweep) {
+                for oldKey, started in this.lastStarted.Clone()
+                    if now - started >= EventSounds.maxRepeatTimeout
+                        this.lastStarted.Delete(oldKey)
+                this.nextSweep := now + 60000
+            }
             key := StrLower(EventSounds.FullPath(path))
             if this.repeatTimeout && this.lastStarted.Has(key) && now - this.lastStarted[key] < this.repeatTimeout
                 return false

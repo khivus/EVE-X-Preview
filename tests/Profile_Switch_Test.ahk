@@ -19,8 +19,12 @@ ProfileSaveTest() {
         fixture := ProfileSwitchFixture()
         fixture.SaveJsonToFile(path)
         AssertEqual("First", JSON.Load(FileRead(path))["LastUsedProfile"])
-        fixture.LastUsedProfile := "Second"
+        FileSetTime("20200101000000", path)
         fixture.SaveJsonToFile(path)
+        AssertEqual("20200101000000", FileGetTime(path))
+        snapshot := SettingsModel.Clone(fixture._JSON)
+        fixture.LastUsedProfile := "Second"
+        fixture.SaveJsonToFile(path, snapshot, JSON.Dump(snapshot))
         AssertEqual("Second", JSON.Load(FileRead(path))["LastUsedProfile"])
         AssertFalse(FileExist(path ".save.tmp"), "Completed save must leave no temporary settings file.")
     } finally {

@@ -33,8 +33,12 @@ for spec in [[10,1,5],[50,3,20],[200,7,100],[1009,7,28],[5000,15,500],[10000,30,
         config["_Profiles"]["Pack" A_Index] := JSON.Load(default_JSON)["_Profiles"]["Default"]
     MeasureLoad("group-" size, JSON.Dump(config))
     app := PerfRuntime(config, titles)
+    started := PerfNow()
     if HasMethod(app,"IndexDirectShortcuts")
         app.IndexDirectShortcuts()
+    if HasMethod(app,"IndexCharacterGroup")
+        app.IndexCharacterGroup(titles)
+    FileAppend(Format("index {} {:.2f} ms", size, PerfNow()-started) "`n","*")
     if size = 200 {
         group := Map("exe", [], "title", [])
         loop 250 {
@@ -109,19 +113,26 @@ MeasureLoad(label, data) {
             for method in ["metadata", "begin", "validate"] {
                 request := Map("id", SettingsBridge.NewId(), "version", 1, "method", method,
                     "arguments", Map("clientPid", ProcessExist()), "session", method = "validate" ? bridge.session.id : "")
-                response := bridge.Handle(request)
-                if response.Has("error")
-                    throw Error(response["error"]["message"])
-                JSON.Dump(SettingsContract.JsonFlags(response))
+                if HasMethod(bridge, "HandleWire") {
+                    body := bridge.HandleWire(request)
+                    if !InStr(body, '"ok":true')
+                        throw Error("Settings request failed: " method)
+                } else {
+                    response := bridge.Handle(request)
+                    if response.Has("error")
+                        throw Error(response["error"]["message"])
+                    JSON.Dump(SettingsContract.JsonFlags(response))
+                }
             }
             timings .= (PerfNow() - started) "`n"
             if label = "local" && A_Index = 1 {
                 for method in ["status", "snapshot"] {
                     started := PerfNow()
-                    response := bridge.Handle(Map("id", SettingsBridge.NewId(), "version", 1, "method", method,
-                        "arguments", Map(), "session", bridge.session.id))
-                    if !response.Has("error") {
-                        bytes := StrPut(JSON.Dump(SettingsContract.JsonFlags(response)), "UTF-8")
+                    request := Map("id", SettingsBridge.NewId(), "version", 1, "method", method,
+                        "arguments", Map(), "session", bridge.session.id)
+                    body := HasMethod(bridge, "HandleWire") ? bridge.HandleWire(request) : JSON.Dump(SettingsContract.JsonFlags(bridge.Handle(request)))
+                    if InStr(body, '"ok":true') {
+                        bytes := StrPut(body, "UTF-8")
                         FileAppend(Format("{} {:.2f} ms {} bytes",method,PerfNow()-started,bytes) "`n","*")
                     }
                 }

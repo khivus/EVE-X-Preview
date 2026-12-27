@@ -527,8 +527,8 @@ class UsageStatistics {
                 for row in SettingsTables.Read(profile, kind)
                     add(row[1])
             for group in profile.Get("Hotkey Groups", Map())
-                for row in SettingsTables.Read(profile, "group-members", group)
-                    add(row[1])
+                for name in group.Get("Characters", [])
+                    add(name)
             for name in profile["Game Logs Monitoring"].Get("charsIds", Map())
                 add(name)
         }

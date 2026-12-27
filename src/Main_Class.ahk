@@ -20,6 +20,7 @@ Class Main_Class extends ThumbWindow {
     static virtualKey := "vk0xE8"
     activationHotkeysSuspended := false
     QuickGroupEnabled := false
+    groupPositions := Map()
     pendingEVEActivation := 0
     unfocusedBorderSince := -1
     shortcutMatchCache := Map()
@@ -94,7 +95,7 @@ Class Main_Class extends ThumbWindow {
         for index, prefix in prefixArr
             Hotkey(  prefix . Main_Class.virtualKey, ObjBindMethod(This, "ActivateForgroundWindow"), "S0 P1")
 
-        This.Save_Settings_Delay_Timer := ObjBindMethod(This, "SaveJsonToFile")
+        This.Save_Settings_Delay_Timer := ObjBindMethod(This, "SaveDeferredSettings")
 
         This.RegisterPauseHotkeys()
 
@@ -642,6 +643,9 @@ Class Main_Class extends ThumbWindow {
 
         WinList.Push(This.ActiveNonEVEApps*)
         ; A client can exit while its preview is queued for recreation or paused.
+        for hwnd in This.creationTimes
+            if !DllCall("IsWindow", "Ptr", hwnd)
+                This.creationTimes.Delete(hwnd)
         for entries in [This.QuickGroupChars.Clone(), This.DisabledChars.Clone()]
             for hwnd in entries
                 if !DllCall("IsWindow", "Ptr", hwnd)
@@ -837,10 +841,10 @@ Class Main_Class extends ThumbWindow {
 
     ;Register set Hotkeys by the user in settings
     RegisterHotkeys(title) {
-        if !This._Hotkeys[title]
+        SelectedHotkey := This.HasOwnProp("directKeys") && This.directSource = This._Hotkeys
+            ? This.directKeys.Get(title, [0])[1] : This._Hotkeys[title]
+        if !SelectedHotkey
             return
-        
-        SelectedHotkey := This._Hotkeys[title]
 
         This.debugToolTipText .= "Registering hotkeys for " title "`n"
         SetTimer(This.debugToolTipMethod, This.debugToolTipDelay)
@@ -856,7 +860,45 @@ Class Main_Class extends ThumbWindow {
     }    
 
     ;Register the Hotkeys for cycle Groups if any set
+    IndexDirectShortcuts() {
+        This.directSource := This._Hotkeys
+        This.directKeys := Map()
+        for item in This.directSource
+            for title, key in item {
+                if !This.directKeys.Has(title)
+                    This.directKeys[title] := []
+                This.directKeys[title].Push(key)
+            }
+    }
+
+    ; Only registered profile arrays have stable positions. Quick groups and the
+    ; dynamic all-clients array always follow the current order.
+    IndexCharacterGroup(arr) {
+        if arr.Length < 64
+            return
+        exact := Map(), folded := Map()
+        folded.CaseSense := "Off"
+        for i, title in arr {
+            if Type(title) != "String"
+                return
+            if !exact.Has(title)
+                exact[title] := []
+            if !folded.Has(title)
+                folded[title] := []
+            exact[title].Push(i)
+            folded[title].Push(i)
+        }
+        This.groupPositions[arr] := {exact: exact, folded: folded, size: arr.Length}
+    }
+
+    PositionsFor(arr) {
+        positions := This.groupPositions.Get(arr, 0)
+        return positions && positions.size = arr.Length ? positions : 0
+    }
+
     Register_Hotkey_Groups() {
+        This.IndexDirectShortcuts()
+        This.groupPositions := Map()
         keys := Map()
         This.HotkGroups := []
         This.HotkGroupsInds := []
@@ -870,6 +912,7 @@ Class Main_Class extends ThumbWindow {
 
         for k, v in This.Hotkey_Groups {
             This.HotkGroups.Push(v["Characters"])
+            This.IndexCharacterGroup(v["Characters"])
             This.HotkGroupsInds.Push(0)
 
             if v["ForwardsHotkey"] != ""
@@ -921,6 +964,15 @@ Class Main_Class extends ThumbWindow {
     }
 
     GroupPresent(characters, windows) {
+        if positions := This.PositionsFor(characters) {
+            for title in windows.live
+                if positions.exact.Has(title)
+                    return true
+            for title in windows.logout
+                if positions.folded.Has(title)
+                    return true
+            return false
+        }
         for title in characters
             if windows.live.Has(title) || windows.logout.Has(title)
                 return true
@@ -937,12 +989,19 @@ Class Main_Class extends ThumbWindow {
     }
 
     CycleHasPriority(characters, keyName, windows) {
-        preserved := false
-        for title in characters {
-            if windows.live.Has(title)
-                return true
-            if windows.logout.Has(title)
-                preserved := true
+        if positions := This.PositionsFor(characters) {
+            for title in windows.live
+                if positions.exact.Has(title)
+                    return true
+            preserved := This.GroupPresent(characters, windows)
+        } else {
+            preserved := false
+            for title in characters {
+                if windows.live.Has(title)
+                    return true
+                if windows.logout.Has(title)
+                    preserved := true
+            }
         }
         if !preserved
             return false
@@ -973,11 +1032,20 @@ Class Main_Class extends ThumbWindow {
     ActivateFirstActiveCharInGroup(ArrInd, *) {
         windows := This.GroupWindows()
         found := false
-        for title in This.HotkGroups[ArrInd] {
-            hwndEVE := windows.live.Get(title, 0)
-            if hwndEVE && This.IsWinAllowed(hwndEVE) {
-                found := true
-                break
+        arr := This.HotkGroups[ArrInd]
+        if positions := This.PositionsFor(arr) {
+            best := arr.Length + 1
+            for title, hwnd in windows.live {
+                if positions.exact.Has(title) && positions.exact[title][1] < best && This.IsWinAllowed(hwnd)
+                    best := positions.exact[title][1], hwndEVE := hwnd, found := true
+            }
+        } else {
+            for title in arr {
+                hwndEVE := windows.live.Get(title, 0)
+                if hwndEVE && This.IsWinAllowed(hwndEVE) {
+                    found := true
+                    break
+                }
             }
         }
 
@@ -1014,18 +1082,42 @@ Class Main_Class extends ThumbWindow {
         if This.GroupInputBlocked()
             return
         windows := This.GroupWindows()
+        sample := ProgramLog.Start()
         hwndEVE := 0
-        loop length {
-            title := arr[index]
-            candidate := windows.live.Get(title, 0)
-            if !candidate || !This.IsWinAllowed(candidate)
-                candidate := windows.logout.Get(title, 0)
-            if candidate && This.IsWinAllowed(candidate) {
-                hwndEVE := candidate
-                break
+        if positions := This.PositionsFor(arr) {
+            ; Minimum circular distance preserves duplicates, wraparound and
+            ; live-before-logout priority at the same position.
+            best := length
+            for source in [windows.live, windows.logout] {
+                lookup := source = windows.live ? positions.exact : positions.folded
+                for title, candidate in source {
+                    if !lookup.Has(title) || !This.IsWinAllowed(candidate)
+                        continue
+                    for position in lookup[title] {
+                        distance := direction = "ForwardsHotkey" ? position - index : index - position
+                        if distance < 0
+                            distance += length
+                        if distance < best
+                            best := distance, chosen := position, hwndEVE := candidate
+                    }
+                }
             }
-            index := DirectionHandler(direction, index, length)
+            if hwndEVE
+                index := chosen
+        } else {
+            loop length {
+                title := arr[index]
+                candidate := windows.live.Get(title, 0)
+                if !candidate || !This.IsWinAllowed(candidate)
+                    candidate := windows.logout.Get(title, 0)
+                if candidate && This.IsWinAllowed(candidate) {
+                    hwndEVE := candidate
+                    break
+                }
+                index := DirectionHandler(direction, index, length)
+            }
         }
+        ProgramLog.Finish("switch.select", sample)
         if !hwndEVE
             return
 
@@ -1079,8 +1171,9 @@ Class Main_Class extends ThumbWindow {
         }
         ; The wait budget expired: use the actual foreground, never an assumed focus.
         hwnd := This._GetForegroundHwnd()
-        This._ObserveEVEActivation(hwnd)
-        This.pendingEVEActivation := 0
+        if This._ObserveEVEActivation(hwnd)
+            This.EndActivation("retry-limit")
+
         return This._FindGroupWindowIndex(arr, hwnd)
     }
 
@@ -1121,11 +1214,20 @@ Class Main_Class extends ThumbWindow {
             if This.PreserveHotkeysOnLogout && This.ThumbWindows.HasProp(hwnd)
                 title := This.ThumbWindows.%hwnd%["Window"].OldTitle
         }
+        if positions := This.PositionsFor(arr)
+            return title != "" && positions.folded.Has(title) ? positions.folded[title][1] : -1
         for ind, item in arr {
             if IsInteger(item) ? item = hwnd : (title != "" && item = title)
                 return ind
         }
         return -1
+    }
+
+    EndActivation(reason) {
+        pending := This.pendingEVEActivation
+        This.pendingEVEActivation := 0
+        if IsObject(pending) && pending.HasOwnProp("started")
+            ProgramLog.Finish("activation." reason, pending.started)
     }
 
     _ObserveEVEActivation(hwnd) {
@@ -1138,7 +1240,8 @@ Class Main_Class extends ThumbWindow {
             || A_TickCount >= pending.expires || !WinExist("ahk_id " pending.hwnd) {
             ProgramLog.Add("Activation " (hwnd = pending.hwnd ? "focus confirmed" : "pending request cleared")
                 "; target=" pending.hwnd "; foreground=" hwnd)
-            This.pendingEVEActivation := 0
+            This.EndActivation(hwnd = pending.hwnd ? "confirmed" : hwnd && hwnd != pending.source
+                ? "external" : A_TickCount >= pending.expires ? "expired" : "closed")
             if This.usageStatistics && hwnd = pending.hwnd
                 This.usageStatistics.ConfirmSwitch(This.GroupsHoldDelay, , pending.HasOwnProp("character") ? pending.character : "")
             return 0
@@ -1219,6 +1322,19 @@ Class Main_Class extends ThumbWindow {
         ; Packs commonly reuse the same binding. Resolve modifiers once per
         ; distinct spelling, but never cache key state across physical presses.
         matches := Map()
+        if windows && This.HasOwnProp("directKeys") && This.directSource = This._Hotkeys {
+            for title in windows.live {
+                if !This.directKeys.Has(title)
+                    continue
+                for key in This.directKeys[title] {
+                    if !matches.Has(key)
+                        matches[key] := This.ShortcutMatches(key, keyName)
+                    if matches[key]
+                        return true
+                }
+            }
+            return false
+        }
         for item in This._Hotkeys
             for title, key in item {
                 if key = ""
@@ -1311,17 +1427,21 @@ Class Main_Class extends ThumbWindow {
         if This.CycleEveryLoggedIn_Hotkey = ""
             return
 
-        hwnds := WinGetList("ahk_exe exefile.exe")
+        hwnds := WinGetList(This.EVEExe)
         
         if !hwnds.Length
             return
         
         strTitles := ""
         for hwnd in hwnds {
-            title := WinGetTitle(hwnd)
+            try title := WinGetTitle(hwnd)
+            catch TargetError
+                continue
             if title != "EVE"
                 strTitles .= title "`n"
         }
+        if strTitles = ""
+            return
         titles := StrSplit(Trim(Sort(strTitles), "`n"), "`n")
 
         index := This.HotkGroups.Length
@@ -1344,12 +1464,12 @@ Class Main_Class extends ThumbWindow {
             if This.ThumbWindows.HasProp(hwnd) && This.ThumbWindows.%hwnd%["Window"].OldTitle != "EVE" && This.PreserveHotkeysOnLogout
                 continue
 
-            PID := WinGetPID(hwnd)
-
-            if This.LoginScreenCycleDirection
-                CreationTime := This.GetProcessCreationTime(PID)[3]
-            else
-                CreationTime := This.GetProcessCreationTime(PID)[2]
+            try CreationTime := This.WindowCreationTime(hwnd, WinGetPID(hwnd))
+            catch TargetError
+                continue
+            ; Descending creation time is ascending age. Failed lookups retain zero.
+            if !This.LoginScreenCycleDirection
+                CreationTime := -CreationTime
 
             LoginWins.Push(Map("hwnd", hwnd, "CreationTime", CreationTime))
         }
@@ -1423,8 +1543,10 @@ Class Main_Class extends ThumbWindow {
     }
 
     OnWinExist(Arr, keyName := "", *) {
-        return !This.GroupInputBlocked() && !This.DirectShortcutAvailable(keyName)
-            && This.GroupPresent(Arr, This.GroupWindows())
+        if This.GroupInputBlocked()
+            return false
+        windows := This.GroupWindows()
+        return !This.DirectShortcutAvailable(keyName, windows) && This.GroupPresent(Arr, windows)
     }
 
     OnWinActive(Arr, keyName := "", *) {
@@ -1442,6 +1564,9 @@ Class Main_Class extends ThumbWindow {
 
         MinMax := -1
         try MinMax := WinGetMinMax("ahk_id " hwnd)
+        if IsObject(This.pendingEVEActivation) && This.pendingEVEActivation.hwnd = hwnd
+            && This._GetForegroundHwnd() = hwnd
+            This._ObserveEVEActivation(hwnd)
 
         if (This.ThumbWindows.HasProp(hwnd)) {
             if MinMax != -1 {
@@ -1493,7 +1618,20 @@ Class Main_Class extends ThumbWindow {
         }
     }
 
+    creationTimes := Map()
+    WindowCreationTime(hwnd, pid) {
+        entry := This.creationTimes.Get(hwnd, 0)
+        if entry && entry.pid = pid
+            return entry.created
+        created := This.GetProcessCreationTime(pid)[3]
+        if created
+            This.creationTimes[hwnd] := {pid: pid, created: created}
+        return created
+    }
+
     ForgetWindowGroups(hwnd) {
+        if This.creationTimes.Has(hwnd)
+            This.creationTimes.Delete(hwnd)
         if This.QuickGroupChars.Has(hwnd)
             This.RemoveQuickGroupWindow(hwnd)
         if This.DisabledChars.Has(hwnd)
@@ -1743,8 +1881,13 @@ Class Main_Class extends ThumbWindow {
             }
         if This.livePreviewsPaused
             return
+        started := A_TickCount, generation := This.previewGeneration
         loop (This.previewQueue.slow ? 1 : This.previewQueue.items.Count) {
-            if This.livePreviewsPaused
+            ; Finish a pair even after one failure. The next regular poll
+            ; reconciles closed clients before resuming a large batch.
+            if A_Index > 2 && A_TickCount - started >= 16
+                break
+            if This.livePreviewsPaused || generation != This.previewGeneration
                 break
             if !(hwnd := This.previewQueue.Next())
                 break
@@ -2262,13 +2405,14 @@ Class Main_Class extends ThumbWindow {
         }
         ; return when the user tries to bring a window to foreground which is already in foreground 
         if (WinActive("Ahk_id " hwnd)) {
-            This.pendingEVEActivation := 0
+            This.EndActivation("already-active")
             return true
         }
 
         ; A request is not proof of foreground focus. Keep only a short-lived
         ; candidate; the group lookup still uses its configured retry budget.
-        This.pendingEVEActivation := {hwnd: hwnd, source: This._GetForegroundHwnd(), expires: A_TickCount + 250, character: title}
+        This.EndActivation("superseded")
+        This.pendingEVEActivation := {hwnd: hwnd, started: ProgramLog.Start(), source: This._GetForegroundHwnd(), expires: A_TickCount + 250, character: title}
         if This.usageStatistics {
             This.usageStatistics.switchesRequested += 1
             This.usageStatistics.Attribute("switchesRequested", title)
@@ -2389,41 +2533,65 @@ Class Main_Class extends ThumbWindow {
     }
 
     ;Saves the possitions of all Windows and stores
+    ; Restore minimized clients sequentially, without blocking the tray command
+    ; or holding a hotkey thread during focus and placement changes.
     Client_Possitions() {
-        IDs := WinGetList("Ahk_Exe " This.EVEExe)
-        for k, v in IDs {
-            Title := WinGetTitle("Ahk_id " v)
-            if !(Title = "EVE") {
-                ;If Minimzed then restore before saving the coords
-                if (DllCall("IsIconic", "UInt", v)) {
-                    This.ShowWindowAsync(v)
-                    ;wait for getting Active for maximum of 2 seconds
-                    if (WinWaitActive("Ahk_Id " v, , 2)) {
-                        Sleep(200)
-                        WinGetPos(&X, &Y, &Width, &Height, "Ahk_Id " v)
-                        ;If the Window is Maximized
-                        if (DllCall("IsZoomed", "UInt", v)) {
-                            This.ClientPossitions[Title] := [X, Y, Width, Height, 1]
-                        }
-                        else {
-                            This.ClientPossitions[Title] := [X, Y, Width, Height, 0]
-                        }
+        if This.HasOwnProp("positionJob") && This.positionJob
+            return
+        job := {windows: WinGetList(This.EVEExe), index: 0, profile: This.LastUsedProfile, pending: 0}
+        This.positionJob := job
+        This.ContinuePositions(job)
+    }
 
-                    }
-                }
-                ;If the Window is not Minimized
-                else {
-                    WinGetPos(&X, &Y, &Width, &Height, "Ahk_Id " v)
-                    ;is the window Maximized?
-                    if (DllCall("IsZoomed", "UInt", v)) {
-                        This.ClientPossitions[Title] := [X, Y, Width, Height, 1]
-                    }
-                    else
-                        This.ClientPossitions[Title] := [X, Y, Width, Height, 0]
-                }
-            }
+    ContinuePositions(job) {
+        if This.positionJob != job
+            return
+        if This.LastUsedProfile != job.profile {
+            This.positionJob := 0
+            return
         }
+        if job.pending {
+            item := job.pending
+            if WinExist(This.EVEExe " ahk_id " item.hwnd) {
+                if !item.settling && WinActive("ahk_id " item.hwnd) {
+                    item.settling := true
+                    SetTimer(ObjBindMethod(This, "ContinuePositions", job), -200)
+                    return
+                }
+                if !item.settling && A_TickCount < item.deadline {
+                    SetTimer(ObjBindMethod(This, "ContinuePositions", job), -25)
+                    return
+                }
+                if item.settling
+                    try This.RecordPosition(item.hwnd, item.title)
+            }
+            job.pending := 0
+        }
+        while job.index < job.windows.Length {
+            hwnd := job.windows[++job.index]
+            try {
+                title := WinGetTitle(hwnd)
+                if title = "EVE" || !WinExist(This.EVEExe " ahk_id " hwnd)
+                    continue
+                if DllCall("IsIconic", "Ptr", hwnd) {
+                    This.ShowWindowAsync(hwnd)
+                    job.pending := {hwnd: hwnd, title: title, deadline: A_TickCount + 2000, settling: false}
+                    SetTimer(ObjBindMethod(This, "ContinuePositions", job), -25)
+                    return
+                }
+                This.RecordPosition(hwnd, title)
+            } catch TargetError
+                continue
+        }
+        This.positionJob := 0
         SetTimer(This.Save_Settings_Delay_Timer, -200)
+    }
+
+    RecordPosition(hwnd, title) {
+        if WinGetTitle(hwnd) != title || DllCall("IsIconic", "Ptr", hwnd)
+            return
+        WinGetPos(&x, &y, &width, &height, hwnd)
+        This.ClientPossitions[title] := [x, y, width, height, DllCall("IsZoomed", "Ptr", hwnd) ? 1 : 0]
     }
 
     ;Restore the clients to the saved positions 
@@ -2459,7 +2627,7 @@ Class Main_Class extends ThumbWindow {
     }
 
     CreateNonEVEAppsList() {
-        This.NonEVEAppsList := []
+        This.NonEVEAppsList := [], seen := Map()
         apps := This.NonEVEHotkeys
         for i, _ in apps["exe"]
             if !AppIsInArray(apps["exe"][i], apps["title"][i])
@@ -2471,24 +2639,55 @@ Class Main_Class extends ThumbWindow {
                     This.NonEVEAppsList.Push(Map("exe", exe, "title", group["title"][i]))
 
         AppIsInArray(exe, title) {
-            for app in This.NonEVEAppsList
-                if app["exe"] == exe && app["title"] == title
-                    return true
+            if !seen.Has(exe)
+                seen[exe] := Map()
+            if seen[exe].Has(title)
+                return true
+            seen[exe][title] := true
             return false
         }
     }
 
-    UpdateActiveNonEVEApps() {
-        This.ActiveNonEVEApps := [] ; List of hwnds
-        for app in This.NonEVEAppsList {
-            criteria := "ahk_exe " . app["exe"]
-            if app["title"] != ""
-                criteria := app["title"] . " " . criteria
-            if WinExist(criteria) {
-                hwnd := WinGetID(criteria)
-                This.ActiveNonEVEApps.Push(hwnd)
+    ; Build only for large lists in exact title mode. Preserve native selector
+    ; semantics for paths, special criteria and other match modes.
+    ApplicationWindows(count) {
+        if count < 16 || A_TitleMatchMode != 3
+            return 0
+        apps := Map(), processes := Map()
+        apps.CaseSense := "Off"
+        for hwnd in WinGetList() {
+            try {
+                pid := WinGetPID(hwnd)
+                if !processes.Has(pid)
+                    processes[pid] := WinGetProcessName(hwnd)
+                exe := processes[pid]
+                if !apps.Has(exe)
+                    apps[exe] := {first: hwnd, titles: Map()}
+                title := WinGetTitle(hwnd)
+                if !apps[exe].titles.Has(title)
+                    apps[exe].titles[title] := hwnd
+            } catch {
+                ; A closing or protected process may not be queryable.
+                continue
             }
         }
+        return apps
+    }
+
+    ApplicationTarget(exe, title, apps := 0) {
+        if !apps || InStr(exe, "\") || InStr(exe, "/") || InStr(title, "ahk_") || InStr(exe, "ahk_")
+            return WinExist((title = "" ? "" : title " ") "ahk_exe " exe)
+        if !apps.Has(exe)
+            return 0
+        return title = "" ? apps[exe].first : apps[exe].titles.Get(title, 0)
+    }
+
+    UpdateActiveNonEVEApps() {
+        active := [], apps := This.ApplicationWindows(This.NonEVEAppsList.Length)
+        for app in This.NonEVEAppsList
+            if hwnd := This.ApplicationTarget(app["exe"], app["title"], apps)
+                active.Push(hwnd)
+        This.ActiveNonEVEApps := active
     }
 
     RegisterNonEVEGroups() {
@@ -2524,14 +2723,10 @@ Class Main_Class extends ThumbWindow {
     AtLeastOneWinExist_(group, *) {
         if HotkeyCapture.Active || This.SettingsEditingActive()
             return false
-        for i, exec in group["exe"] {
-            if !WinExist("ahk_exe " exec)
-                continue
-            if group["title"][i] != ""
-                return WinExist(group["title"][i])
-        
-            return true
-        }
+        apps := This.ApplicationWindows(group["exe"].Length)
+        for i, exec in group["exe"]
+            if This.ApplicationTarget(exec, group["title"][i], apps)
+                return true
         return false
     }
 
@@ -2539,9 +2734,7 @@ Class Main_Class extends ThumbWindow {
         if This.IsWithinCycleHoldDelay()
             return
         
-        static index := 0
         group := This.NonEVEGroupsL[groupIndex]
-        ; index := This.NonEVEGroupsInds[groupIndex]
         length := group["exe"].Length
 
         if This.KeepGroupsPositions || This.KeepPosAfterQuickGroupTrigger {
@@ -2562,21 +2755,25 @@ Class Main_Class extends ThumbWindow {
 
         index := DirectionHandler(direction, index, length)
     
-        if !This.AtLeastOneWinExist_(group)
+        if !length || HotkeyCapture.Active || This.SettingsEditingActive()
             return
-
+        apps := This.ApplicationWindows(length)
         loop length {
-            hwnd := This.OnWinExist_(group["exe"][index], group["title"][index])
-            if hwnd && This.IsWinAllowed(hwnd)
+            exe := group["exe"][index], targetTitle := group["title"][index]
+            hwnd := This.ApplicationTarget(exe, targetTitle, apps)
+            if hwnd && This.IsWinAllowed(hwnd) {
+                ; Re-resolve the winner immediately before activation.
+                if apps && This.ApplicationTarget(exe, targetTitle) != hwnd
+                    return
                 break
-
+            }
             index := DirectionHandler(direction, index, length)
         }
-
-        if !This.IsWinAllowed(hwnd) ; Last check if loop leaked window there
+        if !hwnd || !This.IsWinAllowed(hwnd)
             return
-
-        try This.ActivateNonEVE(group["exe"][index], group["title"][index])
+        try This.ActivateNonEVE(exe, targetTitle)
+        catch
+            return
 
         ; Only persist index when KeepGroupsPositions or KeepPosAfterQuickGroupTrigger is on
         if This.KeepGroupsPositions || This.KeepPosAfterQuickGroupTrigger {
@@ -2623,22 +2820,14 @@ Class Main_Class extends ThumbWindow {
     }
 
     OnWinExist_(exe, title, *) {
-        if HotkeyCapture.Active || This.SettingsEditingActive() || !WinExist("ahk_exe " exe)
+        if HotkeyCapture.Active || This.SettingsEditingActive()
             return false
-    
-        if title != ""
-            return WinExist(title " ahk_exe " exe)
-    
-        return WinExist("ahk_exe " exe)
+        return This.ApplicationTarget(exe, title)
     }
 
     ActivateNonEVE(exe, title, *) {
-        This.pendingEVEActivation := 0
-        criteria := "ahk_exe " exe
-        if title != ""
-            criteria := title . " " . criteria
-    
-        hwnd := WinExist(criteria)
+        This.EndActivation("non-eve")
+        hwnd := This.ApplicationTarget(exe, title)
         if !hwnd || WinActive("Ahk_id " hwnd)
             return
 
@@ -2744,7 +2933,20 @@ Class Main_Class extends ThumbWindow {
         return "EVE - " title
     }
 
-    SaveJsonToFile(savePath := "") {
+    ; Timer saves may be interrupted by switching or by a newer save. Work on
+    ; an owned snapshot and verify it again before publishing under the lock.
+    SaveDeferredSettings(*) {
+        previous := A_IsCritical
+        Critical(true)
+        try snapshot := SettingsModel.Clone(This._JSON)
+        finally Critical(previous)
+        sample := ProgramLog.Start()
+        serialized := JSON.Dump(snapshot, , "    ")
+        ProgramLog.Finish("configuration.prepare", sample)
+        This.SaveJsonToFile("", snapshot, serialized)
+    }
+
+    SaveJsonToFile(savePath := "", snapshot := 0, prepared := "") {
         if savePath = ""
             savePath := A_ScriptDir "\EVE-X-Preview.json"
         lock := SettingsFileLock(A_ScriptDir)
@@ -2756,11 +2958,16 @@ Class Main_Class extends ThumbWindow {
             if FileExist(tempPath)
                 FileDelete(tempPath)
             sample := ProgramLog.Start()
-            serializedSettings := JSON.Dump(This._JSON, , "    ")
+            serializedSettings := snapshot && SettingsModel.Equal(snapshot, This._JSON, true)
+                ? prepared : JSON.Dump(This._JSON, , "    ")
             ProgramLog.Finish("configuration.serialize", sample)
             sample := ProgramLog.Start()
-            FileAppend(serializedSettings, tempPath)
-            FileMove(tempPath, savePath, 1)
+            unchanged := false
+            try unchanged := FileRead(savePath, "UTF-8") == serializedSettings
+            if !unchanged {
+                FileAppend(serializedSettings, tempPath)
+                FileMove(tempPath, savePath, 1)
+            }
             ProgramLog.Finish("configuration.write", sample)
             ProgramLog.Add("Settings saved")
         } finally {
@@ -2790,35 +2997,15 @@ Class Main_Class extends ThumbWindow {
             , ExitCode ]                                   ;  will be 259 (STILL_ACTIVE) for running process
     }
 
-    ; Bubble sort my beloved
+    ; Stable insertion sort keeps equal process timestamps in Z order.
     CustomSort(arr, sortBy, ascending := true) {
-        n := arr.Length
-        if (n < 2)
-            return arr
-    
-        loop n - 1 {
-            swapped := false
-            for j, _ in arr {
-                if (j >= n)
-                    break
-                if (ascending) {
-                    if (arr[j][sortBy] > arr[j + 1][sortBy]) {
-                        tmp := arr[j]
-                        arr[j] := arr[j + 1]
-                        arr[j + 1] := tmp
-                        swapped := true
-                    }
-                } else {
-                    if (arr[j][sortBy] < arr[j + 1][sortBy]) {
-                        tmp := arr[j]
-                        arr[j] := arr[j + 1]
-                        arr[j + 1] := tmp
-                        swapped := true
-                    }
-                }
+        for i, item in arr {
+            j := i
+            while j > 1 && (ascending ? arr[j-1][sortBy] > item[sortBy] : arr[j-1][sortBy] < item[sortBy]) {
+                arr[j] := arr[j-1]
+                j--
             }
-            if !swapped
-                break
+            arr[j] := item
         }
         return arr
     }
@@ -2915,24 +3102,15 @@ Class Main_Class extends ThumbWindow {
     }
 
     monitorCharacterSystems() {
-        active := Map()
+        active := Map(), selection := This.MonitorSelection()
         for hwnd in WinGetList(This.EVEExe) {
             try title := WinGetTitle(hwnd)
             catch
                 continue
             if title = "EVE"
                 continue
-            if This.monitorOnlySelectedChars {
-                selected := false
-                for name in This.charsToMonitor {
-                    if name = title {
-                        selected := true
-                        break
-                    }
-                }
-                if !selected
-                    continue
-            }
+            if selection && !selection.Has(title)
+                continue
             active[title] := hwnd
         }
         started := A_TickCount
@@ -3049,41 +3227,22 @@ Class Main_Class extends ThumbWindow {
             return
         This.eventMonitoringEnabled := This.enabledMonitoredEvents.Count || This.checkNPCs
 
-        activeCharsToMonitor := Map() ; Must be active/logged in and in list of monitored
+        activeCharsToMonitor := Map(), ids := Map()
+        ids.CaseSense := "Off"
+        for name, id in This.charsIds
+            if !ids.Has(name)
+                ids[name] := id
+        live := Map()
+        for hwnd in WinGetList(This.EVEExe)
+            try live[WinGetTitle(hwnd)] := true
         if This.monitorOnlySelectedChars {
-            for char in This.charsToMonitor {
-                if WinExist(char " " This.EVEExe) {
-                    activeCharsToMonitor[char] := 0
-                    for charName, id in This.charsIds {
-                        if char = charName {
-                            activeCharsToMonitor[char] := id
-                            break
-                        }
-                    }
-                }
-            }
-        }
-        else {
-            try
-                WinList := WinGetList(This.EVEExe)
-            catch
-                WinList := []
-    
-            if WinList.Length {
-                for index, hwnd in WinList {
-                    title := WinGetTitle(hwnd)
-                    if title = "EVE" ; In character selection screen
-                        continue
-
-                    activeCharsToMonitor[title] := 0
-                    for charName, id in This.charsIds {
-                        if title = charName {
-                            activeCharsToMonitor[title] := id
-                            break
-                        }
-                    }
-                }
-            }
+            for title in This.charsToMonitor
+                if live.Has(title)
+                    activeCharsToMonitor[title] := ids.Get(title, 0)
+        } else {
+            for title in live
+                if title != "EVE"
+                    activeCharsToMonitor[title] := ids.Get(title, 0)
         }
 
         timer := -5000 ; Dynamic timer so we don't lag the PC if there is a lot of chars
@@ -3132,7 +3291,19 @@ Class Main_Class extends ThumbWindow {
         return NumGet(info, 28, "UInt") ":" NumGet(info, 44, "UInt") ":" NumGet(info, 48, "UInt")
     }
 
+    MonitorSelection(clean := false) {
+        if !This.monitorOnlySelectedChars
+            return 0
+        selected := Map()
+        selected.CaseSense := "Off"
+        for name in This.charsToMonitor
+            selected[clean ? This.CleanTitle(name) : name] := true
+        return selected
+    }
+
     IsGameLogCharacterSelected(charName) {
+        if This.HasOwnProp("pollSelection") && This.pollSelection
+            return This.pollSelection.Has(This.CleanTitle(charName))
         if !This.monitorOnlySelectedChars
             return true
         character := This.CleanTitle(charName)
@@ -3241,21 +3412,34 @@ Class Main_Class extends ThumbWindow {
         try {
             ; Refresh once, then all readers share the same latest-session index.
             This.getFilesList()
+            This.pollSelection := This.MonitorSelection(true)
+            live := 0
+            if This.monitoredChars.Count > 1 && A_TitleMatchMode = 3 {
+                live := Map()
+                for hwnd in WinGetList(This.EVEExe) {
+                    try {
+                        title := WinGetTitle(hwnd)
+                        if !live.Has(title)
+                            live[title] := hwnd
+                    }
+                }
+            }
             for charName in This.monitoredChars.Clone() {
                 This.startLogMonitoring(charName, This.charsIds.Get(charName, 0))
-                This.monitorChanges(charName)
+                This.monitorChanges(charName, 0, live)
             }
         } finally {
+            This.pollSelection := 0
             This.gameLogPollBusy := false
             ProgramLog.SlowOperation("Game log polling", started)
         }
     }
 
-    monitorChanges(charName, now := 0) {
+    monitorChanges(charName, now := 0, live := 0) {
         if !This.monitoredChars.Has(charName)
             return
         fileObj := This.monitoredChars[charName]["file"]
-        hwnd := WinExist(charName " " This.EVEExe)
+        hwnd := live ? live.Get(charName, 0) : WinExist(charName " " This.EVEExe)
         if !IsObject(fileObj) || !hwnd || !This.IsGameLogCharacterSelected(charName) {
             This.stopLogMonitoring(charName)
             return

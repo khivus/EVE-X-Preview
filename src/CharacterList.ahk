@@ -59,17 +59,25 @@
         this.signature := ""
         SetTimer(this.owner.Save_Settings_Delay_Timer, -200)
     }
-    Entries() {
+    Entries(windows := 0) {
         entries := []
-        for hwnd in WinGetList(this.owner.EVEExe) {
+        for hwnd in (windows ? windows : WinGetList(this.owner.EVEExe)) {
             try {
                 title := WinGetTitle(hwnd), name := RegExReplace(title, "^EVE - ", ""), created := 0
                 loggedOut := title = "EVE" || title = "Char Screen"
-                try created := this.owner.GetProcessCreationTime(WinGetPID(hwnd))[3]
+                try created := this.owner.WindowCreationTime(hwnd, WinGetPID(hwnd))
                 entries.Push({hwnd: hwnd, name: name, created: created, title: title, loggedOut: loggedOut, key: loggedOut ? "hwnd:" hwnd : name})
             }
         }
         mode := this.Get("Sort", "name"), order := this.Get("Order", [])
+        if mode = "manual" {
+            ranks := Map()
+            ranks.CaseSense := "Off"
+            for i, key in order
+                if !ranks.Has(key)
+                    ranks[key] := i
+            order := ranks
+        }
         Loop entries.Length {
             i := A_Index
             while i > 1 && this.Compare(entries[i], entries[i-1], mode, order) < 0 {
@@ -79,6 +87,8 @@
         return entries
     }
     Rank(key, order) {
+        if order is Map
+            return order.Get(key, 2147483647)
         for i, item in order
             if item = key
                 return i
@@ -95,9 +105,9 @@
         delta := StrCompare(a.name, b.name, false)
         return delta ? (mode = "descending" ? -delta : delta) : a.created - b.created
     }
-    ActiveClient() {
+    ActiveClient(windows := 0) {
         active := WinExist("A")
-        for hwnd in WinGetList(this.owner.EVEExe)
+        for hwnd in (windows ? windows : WinGetList(this.owner.EVEExe))
             if hwnd = active
                 return hwnd
         return 0
@@ -110,7 +120,8 @@
                 this.gui.Hide()
             return
         }
-        active := this.ActiveClient()
+        windows := WinGetList(this.owner.EVEExe)
+        active := this.ActiveClient(windows)
         if active {
             if this.HasOwnProp("lastActive") && active != this.lastActive
                 try {
@@ -124,12 +135,12 @@
                 this.gui.Hide()
             return
         }
-        entries := this.Entries(), keys := []
+        entries := this.Entries(windows), keys := []
         for entry in entries
-            keys.Push([entry.key, entry.name, this.SystemLabel(entry), this.EventState(entry.hwnd)])
-        signature := JSON.Dump([keys, this.Data, this.Colors(), this.ProfileName, active])
-        if signature != this.signature {
-            this.signature := signature, this.items := entries
+            keys.Push([entry.hwnd, entry.key, entry.name, this.SystemLabel(entry), this.EventState(entry.hwnd)])
+        signature := [keys, this.Data, this.Colors(), this.ProfileName, active]
+        if !SettingsModel.Equal(signature, this.signature) {
+            this.signature := SettingsModel.Clone(signature), this.items := entries
             this.Render()
         } else if this.gui && !DllCall("IsWindowVisible", "Ptr", this.gui.Hwnd)
             DllCall("ShowWindow", "Ptr", this.gui.Hwnd, "Int", 4)
@@ -465,7 +476,7 @@
                 SetTimer(this.tick, 250)
             return ["", ""]
         }
-        focused := this.ActiveClient() = hwnd
+        focused := WinActive("ahk_id " hwnd) != 0
         if focused && this.owner.supressForFocused
             return ["", ""]
         text := this.owner.showEventText ? this.owner.monitoredEventsTexts[item.event] : ""

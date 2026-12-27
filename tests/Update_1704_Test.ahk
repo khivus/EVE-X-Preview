@@ -698,7 +698,14 @@ IndexedSwitchTest() {
     app._Hotkeys := bindings
     app.HotkGroups := [titles]
     app.HotkGroupsInds := [0]
+    app.IndexCharacterGroup(titles)
+    app.IndexDirectShortcuts()
     app.targets[titles[1]] := 11
+    AssertTrue(app.DirectShortcutAvailable("*F14", app.GroupWindows()))
+    AssertFalse(app.CharacterGroupCycleAvailable(titles, "*F14"))
+    app._Hotkeys := []
+    AssertTrue(app.CharacterGroupCycleAvailable(titles, "*F14"))
+    app._Hotkeys := bindings
     AssertTrue(app.CharacterGroupCycleAvailable(titles, "*F13"))
     app.targets.Delete(titles[1])
     app.targets[titles[199]] := 19
@@ -726,4 +733,101 @@ IndexedSwitchTest() {
     app.targets[titles[1]] := 21
     app.ActivateFirstActiveCharInGroup(1)
     AssertEqual(21, app.selected)
+}
+
+class StageApplicationFixture extends IndexedSwitchFixture {
+    ActivateNonEVE(exe, title, *) => this.selected := this.ApplicationTarget(exe, title)
+}
+
+TestRunner.Register("Stage one application targets verify title executable direction and closure", StageApplicationTest)
+StageApplicationTest() {
+    hidden := A_DetectHiddenWindows, mode := A_TitleMatchMode
+    DetectHiddenWindows true
+    SetTitleMatchMode 3
+    app := StageApplicationFixture()
+    app.KeepGroupsPositions := true
+    app.KeepPosAfterQuickGroupTrigger := false
+    app.DisabledChars := Map(), app.QuickGroupChars := Map()
+    SplitPath(A_AhkPath, &exe)
+    title := "Application test " A_TickCount
+    first := Gui(, title), last := Gui(, title " last")
+    try {
+        group := Map("exe", [exe, "not-a-running-app.exe"], "title", [title " absent", title])
+        loop 20 {
+            group["exe"].Push(exe)
+            group["title"].Push(title " absent " A_Index)
+        }
+        AssertFalse(app.AtLeastOneWinExist_(group))
+        group["exe"].Push(StrUpper(exe), exe)
+        group["title"].Push(title, last.Title)
+        AssertTrue(app.AtLeastOneWinExist_(group))
+        app.NonEVEGroupsL := [group], app.NonEVEGroupsInds := [0]
+        app.CycleNonEVEGroups(1, "Forward")
+        AssertEqual(first.Hwnd, app.selected)
+        app.CycleNonEVEGroups(1, "Backward")
+        AssertEqual(last.Hwnd, app.selected)
+        last.Destroy()
+        app.DisabledChars[first.Hwnd] := true
+        app.selected := 0
+        app.CycleNonEVEGroups(1, "Forward")
+        AssertEqual(0, app.selected)
+        first.Destroy()
+        AssertFalse(app.AtLeastOneWinExist_(group))
+    } finally {
+        try first.Destroy()
+        try last.Destroy()
+        DetectHiddenWindows hidden
+        SetTitleMatchMode mode
+    }
+}
+
+TestRunner.Register("Stage one position job ignores closed clients and switched profiles", StagePositionTest)
+StagePositionTest() {
+    app := StageApplicationFixture()
+    app.EVEExe := "ahk_pid " ProcessExist()
+    app.Save_Settings_Delay_Timer := (*) => 0
+    w := Gui(, "EVE - Position job")
+    hwnd := w.Hwnd
+    w.Destroy()
+    job := {windows: [], index: 0, profile: app.LastUsedProfile, pending: {hwnd: hwnd, settling: true}}
+    app.positionJob := job
+    app.ContinuePositions(job)
+    AssertFalse(app.positionJob)
+    SetTimer(app.Save_Settings_Delay_Timer, 0)
+    job.profile := "Another profile"
+    app.positionJob := job
+    app.ContinuePositions(job)
+    AssertFalse(app.positionJob)
+}
+
+TestRunner.Register("Stage one indexed order matches linear order with duplicates and exclusions", StageCycleTest)
+StageCycleTest() {
+    app := IndexedSwitchFixture()
+    app.KeepGroupsPositions := true
+    app.KeepPosAfterQuickGroupTrigger := false
+    app.DisabledChars := Map(8, true), app.QuickGroupChars := Map(7, true)
+    app.QuickGroupIgnoredInOtherGroups := true
+    arr := []
+    loop 201
+        arr.Push("EVE - Indexed " Mod(A_Index, 110))
+    app.HotkGroups := [arr, arr.Clone()]
+    app.IndexCharacterGroup(arr)
+    app.loggedOut.CaseSense := "Off"
+    app.loggedOut[StrLower(arr[12])] := 4
+    app.loggedOut[arr[26]] := 6
+    app.targets[arr[26]] := 8
+    app.targets[arr[43]] := 7
+    app.targets[arr[88]] := 9
+    for direction in ["ForwardsHotkey", "BackwardsHotkey"] {
+        loop 202 {
+            app.HotkGroupsInds := [A_Index-1, A_Index-1]
+            app.selected := 0
+            app.Cycle_Hotkey_Groups(2, direction)
+            expected := app.selected
+            app.selected := 0
+            app.Cycle_Hotkey_Groups(1, direction)
+            AssertEqual(expected, app.selected)
+            AssertEqual(app.HotkGroupsInds[2], app.HotkGroupsInds[1])
+        }
+    }
 }
