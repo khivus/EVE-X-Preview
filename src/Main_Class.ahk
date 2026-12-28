@@ -2971,7 +2971,9 @@ Class Main_Class extends ThumbWindow {
                     if !(This.commitDisk == disk)
                         throw SettingsServiceError("conflict", "The configuration changed during Apply.")
                 } else if !(disk == This.settingsBaseline)
-                    output := JSON.Dump(SettingsStore.Reconcile(This.settingsBaseline, This._JSON, disk), , "    ")
+                    output := SettingsStore.Encode(SettingsStore.Reconcile(This.settingsBaseline, This._JSON, disk), disk)
+                if output == serializedSettings
+                    output := SettingsStore.Encode(This._JSON, disk, serializedSettings)
             }
             SettingsStore.Replace(savePath, output, disk, existed)
             if canonical

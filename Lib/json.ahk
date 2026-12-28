@@ -20,36 +20,49 @@ class JSON {
 		keepbooltype ? (_true := JSON.true, _false := JSON.false, _null := JSON.null) : (_true := true, _false := false, _null := "")
 		as_map ? (map_set := (maptype := Map).Prototype.Set) : (map_set := (obj, key, val) => obj.%key% := val, maptype := Object)
 		NQ := "", LF := "", LP := 0, P := "", R := ""
-		D := [C := (A := InStr(text := LTrim(text, " `t`r`n"), "[") = 1) ? [] : maptype()], text := LTrim(SubStr(text, 2), " `t`r`n"), L := 1, N := 0, V := K := "", J := C, !(Q := InStr(text, '"') != 1) ? text := LTrim(text, '"') : ""
+		text := LTrim(text, " `t`r`n")
+		if !RegExMatch(text, "^[\[{]")
+			throw Error("Expected a JSON object or array.")
+		D := [C := (A := SubStr(text, 1, 1) = "[") ? [] : maptype()]
+		text := SubStr(text, 2), L := 1, N := 0, V := K := "", J := C, Q := true
 		Loop Parse text, '"' {
 			Q := NQ ? 1 : !Q
-			NQ := Q && (SubStr(A_LoopField, -3) = "\\\" || (SubStr(A_LoopField, -1) = "\" && SubStr(A_LoopField, -2) != "\\"))
+			NQ := Q && SubStr(A_LoopField, -1) = "\" && Mod(StrLen(A_LoopField) - StrLen(RTrim(A_LoopField, "\")), 2)
 			if !Q {
 				if (t := Trim(A_LoopField, " `t`r`n")) = "," || (t = ":" && V := 1)
 					continue
-				else if t && (InStr("{[]},:", SubStr(t, 1, 1)) || RegExMatch(t, "^-?\d*(\.\d*)?\s*[,\]\}]")) {
+				else if t != "" {
 					Loop Parse t {
 						if N && N--
 							continue
 						if InStr("`n`r `t", A_LoopField)
 							continue
+						else if !L
+							throw Error("Unexpected data after JSON document.")
 						else if InStr("{[", A_LoopField) {
 							if !A && !V
 								throw Error("Malformed JSON - missing key.", 0, t)
 							C := A_LoopField = "[" ? [] : maptype(), A ? D[L].Push(C) : map_set(D[L], K, C), D.Has(++L) ? D[L] := C : D.Push(C), V := "", A := Type(C) = "Array"
 							continue
 						} else if InStr("]}", A_LoopField) {
+							if A != (A_LoopField = "]")
+								throw Error("Mismatched JSON closing bracket.")
 							if !A && V
 								throw Error("Malformed JSON - missing value.", 0, t)
 							else if L = 0
 								throw Error("Malformed JSON - to many closing brackets.", 0, t)
 							else C := --L = 0 ? "" : D[L], A := Type(C) = "Array"
 						} else if !(InStr(" `t`r,", A_LoopField) || (A_LoopField = ":" && V := 1)) {
-							if RegExMatch(SubStr(t, A_Index), "m)^(null|false|true|-?\d+\.?\d*)\s*[,}\]\r\n]", &R) && (N := R.Len(0) - 2, R := R.1, 1) {
+							if RegExMatch(SubStr(t, A_Index), "^(null|false|true|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*[,}\]]", &R) && (N := R.Len(0) - 2, R := R.1, 1) {
+								value := R = "null" ? _null : R = "true" ? _true : R = "false" ? _false : Number(R)
+								if value is Float && (Abs(value) > 1.7976931348623157e308 || (value = 0 && RegExMatch(R, "^[^eE]*[1-9]")))
+									throw Error("JSON number exceeds the supported range.")
+								if IsInteger(value) && StrLen(R) >= 19 && StrCompare(String(value), R)
+									throw Error("JSON integer exceeds the supported range.")
 								if A
-									C.Push(R = "null" ? _null : R = "true" ? _true : R = "false" ? _false : IsNumber(R) ? R + 0 : R)
+									C.Push(value)
 								else if V
-									map_set(C, K, R = "null" ? _null : R = "true" ? _true : R = "false" ? _false : IsNumber(R) ? R + 0 : R), K := V := ""
+									map_set(C, K, value), K := V := ""
 								else throw Error("Malformed JSON - missing key.", 0, t)
 							} else {
 								; Added support for comments without '"'
@@ -69,8 +82,7 @@ class JSON {
 							}
 						}
 					}
-				} else if InStr(t, ':') > 1
-					throw Error("Malformed JSON - unrecognized character-", 0, SubStr(t, 1, 1) " in " t)
+				}
 			} else if NQ && (P .= A_LoopField '"', 1)
 				continue
 			else if A
@@ -80,6 +92,8 @@ class JSON {
 			else
 				LF := P A_LoopField, K := InStr(LF, "\") ? UC(LF) : LF, P := ""
 		}
+		if L || Q
+			throw Error("Incomplete JSON document.")
 		return J
 		UC(S, e := 1) {
 			static m := Map(Ord('"'), '"', Ord("a"), "`a", Ord("b"), "`b", Ord("t"), "`t", Ord("n"), "`n", Ord("v"), "`v", Ord("f"), "`f", Ord("r"), "`r")
@@ -89,8 +103,13 @@ class JSON {
 				{
 					; JSON Unicode escapes always consume four digits, even before F3 or other hex text.
 					; Keep the legacy variable-width x escape separate.
-					if RegExMatch(A_LoopField, "i)^(?:u[0-9a-f]{4}|x(?:[0-9a-f]{2}){1,3})", &escape)
-						v .= Chr(Integer("0x" SubStr(escape[0], 2))) SubStr(A_LoopField, escape.Len + 1)
+					if RegExMatch(A_LoopField, "i)^(?:u[0-9a-f]{4}|x(?:[0-9a-f]{2}){1,3})", &escape) {
+						code := Integer("0x" SubStr(escape[0], 2))
+						if !code
+							throw Error("Embedded NUL cannot be stored in settings.")
+						v .= Chr(code) SubStr(A_LoopField, escape.Len + 1)
+					} else if SubStr(A_LoopField, 1, 1) = "/"
+						v .= A_LoopField
 					else
 						v .= m.has(Ord(A_LoopField)) ? m[Ord(A_LoopField)] SubStr(A_LoopField, 2) : "\" A_LoopField
 					e := A_LoopField = "" ? e : !e
@@ -136,11 +155,11 @@ class JSON {
 		ES(S) {
 			switch Type(S) {
 				case "Float":
-					if (v := '', d := InStr(S, 'e'))
-						v := SubStr(S, d), S := SubStr(S, 1, d - 1)
-					if ((StrLen(S) > 17) && (d := RegExMatch(S, "(99999+|00000+)\d{0,3}$")))
-						S := Round(S, Max(1, d - InStr(S, ".") - 1))
-					return S v
+					; Shorten only when the decimal representation round-trips exactly.
+					compact := Format("{:.15g}", S)
+					if Float(compact) != S
+						return String(S)
+					return RegExMatch(compact, "[.eE]") ? compact : compact ".0"
 				case "Integer":
 					return S
 				case "String":
@@ -150,7 +169,8 @@ class JSON {
 					S := StrReplace(S, "`n", "\n")
 					S := StrReplace(S, "`b", "\b")
 					S := StrReplace(S, "`f", "\f")
-					S := StrReplace(S, "`v", "\v")
+					while RegExMatch(S, "[\x01-\x1f]", &control)
+						S := StrReplace(S, control[0], Format("\u{:04x}", Ord(control[0])))
 					S := StrReplace(S, '"', '\"')
 					return '"' S '"'
 				default:

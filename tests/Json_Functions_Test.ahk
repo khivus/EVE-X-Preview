@@ -1,6 +1,50 @@
 ; Tests for the JSON merge and migration helpers in Main.ahk.
 ; These are pure logic tests and do not require the GUI or EVE windows.
 
+TestRunner.Register("JSON settings strings and keys survive escaping", SettingsJsonEscapeTest)
+TestRunner.Register("JSON settings reject incomplete documents and unsafe numbers", SettingsJsonInvalidTest)
+TestRunner.Register("JSON settings preserve opaque types and case-only edits", SettingsJsonPreservationTest)
+
+SettingsJsonEscapeTest() {
+    text := JSON.Load('{"":["^!\u002BF3","\u0410FF","\uD83D\uDE80AB","\/path\/","\\u002B"]}')
+    AssertTrue(SettingsModel.Equal(text[""], ["^!+F3", Chr(0x410) "FF", Chr(0x1F680) "AB", "/path/", "\u002B"]))
+    suffix := ""
+    loop 16 {
+        suffix .= "\"
+        data := Map(suffix, [suffix, suffix '"', "tail", Map("path", "\\host\folder" suffix)])
+        AssertTrue(SettingsModel.Equal(data, JSON.Load(JSON.Dump(data, 0))))
+    }
+    loop 31 {
+        encoded := JSON.Dump([Chr(A_Index)], 0)
+        AssertTrue(!InStr(encoded, Chr(A_Index)) && !InStr(encoded, "\v"))
+        AssertEqual(A_Index, Ord(JSON.Load(encoded)[1]))
+    }
+}
+
+SettingsJsonInvalidTest() {
+    for bad in ['{"a":[1,2]', '{"x":"unfinished', '[1}', '["\u0000text"]', '[9223372036854775808]'] {
+        try JSON.Load(bad)
+        catch
+            continue
+        throw Error("Accepted unsafe settings input " bad)
+    }
+    values := JSON.Load('[1e-7,0.30000000000000004,1.0000000000000002,1E+10,"001"]')
+    AssertEqual(5, values.Length)
+    AssertTrue(SettingsModel.Equal(values, JSON.Load(JSON.Dump(values))))
+}
+
+SettingsJsonPreservationTest() {
+    input := '{"extra":[true,false,null,{"active":true}],"name":"Pilot","other":1}'
+    before := JSON.Load(input), edited := SettingsModel.Clone(before)
+    edited["name"] := "PILOT"
+    output := SettingsStore.Encode(SettingsModel.MergeChanged(before, edited, before), input)
+    AssertTrue(JSON.Load(output)["name"] == "PILOT")
+    AssertTrue(JSON.Dump(JSON.Load(output, true)["extra"], 0) == '[true,false,null,{"active":true}]')
+    AssertTrue(edited["extra"][1] is Integer)
+    edited["extra"][1] := 0
+    AssertTrue(JSON.Load(SettingsStore.Encode(edited, input), true)["extra"][1] is Integer)
+}
+
 TestRunner.Register("JSON merge keeps user values", JsonMergeKeepsUserValuesTest)
 
 JsonMergeKeepsUserValuesTest() {

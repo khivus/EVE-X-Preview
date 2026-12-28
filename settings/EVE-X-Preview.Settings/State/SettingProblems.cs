@@ -6,7 +6,7 @@ public static class SettingProblems
 {
     public static IReadOnlyList<SettingProblem> Build(IEnumerable<PendingEdit> pending,JsonObject validation,Metadata? metadata) {
         var result=new List<SettingProblem>();var shortcuts=new List<SettingProblem>();
-        foreach(var edit in pending.Where(p=>p.Error is not null))result.Add(new("error",edit.Profile,edit.Key.Split('|').ElementAtOrDefault(1)??"",edit.Arguments.Text("id",edit.Arguments.Text("kind")),edit.Label,edit.Error!));
+        foreach(var edit in pending.Where(p=>p.Error is not null))result.Add(new("error",edit.Profile,edit.Section(),edit.Arguments.Text("id",edit.Arguments.Text("kind")),edit.Label,edit.Error!));
         foreach(var issue in validation.Array("issues")) {
             if(issue.Text("kind")=="shortcut-conflict" || issue.Text("message").StartsWith("Shortcut overlaps:",StringComparison.Ordinal)) {
                 var shortcutSection=issue.Text("section",ShortcutSection(issue.Text("id")));

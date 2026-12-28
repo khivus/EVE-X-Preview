@@ -98,7 +98,7 @@ class SettingsHostOwner {
             existing := this.HasOwnProp("commitDisk") ? this.commitDisk : SettingsStore.Read(destination)
             if !this.HasOwnProp("commitDisk")
                 this._JSON := SettingsStore.Reconcile(this.settingsBaseline, this._JSON, existing)
-            serialized := JSON.Dump(this._JSON,, "    ")
+            serialized := SettingsStore.Encode(this._JSON, existing)
             SettingsStore.Replace(destination, serialized, existing)
             this.settingsBaseline := serialized
         } finally lock.Dispose()

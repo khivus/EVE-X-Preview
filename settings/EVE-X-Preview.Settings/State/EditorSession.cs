@@ -3,7 +3,15 @@ using EveX.Settings.Bridge;
 
 namespace EveX.Settings.State;
 
-public sealed record PendingEdit(string Key, string Profile, string Label, string Method, JsonObject Arguments, string? Error = null);
+public sealed record PendingEdit(string Key, string Profile, string Label, string Method, JsonObject Arguments, string? Error = null)
+{
+    internal string Section()
+    {
+        var offset = Key.StartsWith(Profile + "|", StringComparison.Ordinal) ? Profile.Length + 1 : Key.IndexOf('|') + 1;
+        var end = Key.IndexOf('|', offset);
+        return end < 0 ? "" : Key[offset..end];
+    }
+}
 
 // The client owns interactive edits and history. AHK normalizes accepted values and commits them.
 public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
@@ -116,7 +124,9 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
                 if (saved is not null)
                 {
                     recovery = saved.Draft;
-                    foreach (var edit in saved.Pending) pending[edit.Key] = edit;
+                    var profiles = saved.Draft.Object("config").Object("_Profiles");
+                    foreach (var edit in saved.Pending)
+                        pending[edit.Key] = edit with { Profile = EditProfile(edit.Key, edit.Profile, profiles) };
                     Recovered = true;
                 }
                 loadedRecovery = true;
@@ -168,11 +178,21 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
     }
 
     public PendingEdit? GetPending(string key) => pending.GetValueOrDefault(key);
+    // Profiles may contain the key delimiter. Older checkpoints stored just the first component.
+    private static string EditProfile(string key, string fallback, JsonObject profiles)
+    {
+        if (key.StartsWith("global|", StringComparison.Ordinal)) return fallback;
+        var match = "";
+        foreach (var (name, _) in profiles)
+            if (name.Length > match.Length && key.StartsWith(name + "|", StringComparison.Ordinal)) match = name;
+        return match.Length == 0 ? fallback : match;
+    }
     public void Stage(string key, string label, string method, JsonObject arguments)
     {
-        var origin = key.Split('|')[0];
+        var origin = key.StartsWith(Profile + "|", StringComparison.Ordinal) ? Profile
+            : EditProfile(key, Profile, Snapshot.Object("draft").Object("config").Object("_Profiles"));
         var issue = method == "set" ? LocalValidation.Check(Metadata?.Field(arguments.Text("id")), arguments["value"]) : null;
-        pending[key] = new PendingEdit(key, origin is "global" or "" ? Profile : origin, label, method, arguments.Bool("editing") ? arguments : arguments.Copy(), issue);
+        pending[key] = new PendingEdit(key, origin, label, method, arguments.Bool("editing") ? arguments : arguments.Copy(), issue);
         generation++;
         Preserve();
         Changed?.Invoke();

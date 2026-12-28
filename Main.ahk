@@ -178,7 +178,7 @@ Load_JSONUnlocked(interactive := true) {
 
         ; Keep snapshots even on unchanged launches, but avoid replacing
         ; the live file when normalization has nothing to persist.
-        normalized := JSON.Dump(_JSON, , "    ")
+        normalized := SettingsStore.Encode(_JSON, originalText)
         if !(normalized == originalText) {
             if FileExist(tmpPath)
                 FileDelete(tmpPath)

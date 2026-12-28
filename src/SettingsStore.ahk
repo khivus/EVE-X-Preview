@@ -1,5 +1,32 @@
 ; Installation mutex must be held from Read through Replace.
 class SettingsStore {
+    ; AHK uses 1, 0 and "" internally. Preserve literal JSON types on disk
+    ; for unchanged values, including opaque extension data. Most profiles
+    ; use only native AHK values and need no second parse.
+    static Encode(config, previous, prepared := "") {
+        if !RegExMatch(previous, "[:,\[]\s*(?:true|false|null)\s*[,}\]]")
+            return prepared != "" ? prepared : JSON.Dump(config,, "    ")
+        output := SettingsModel.Clone(config)
+        this.RestoreTypes(output, JSON.Load(previous, true))
+        return JSON.Dump(output,, "    ")
+    }
+
+    static RestoreTypes(output, source) {
+        for key, original in source {
+            if !IsObject(original) || !output.Has(key)
+                continue
+            value := output[key]
+            if original is Map || original is Array {
+                if Type(value) = Type(original)
+                    this.RestoreTypes(value, original)
+            } else if original == JSON.null {
+                if value is String && value == ""
+                    output[key] := original
+            } else if value is Integer && value = (original == JSON.true)
+                output[key] := original
+        }
+    }
+
     static Read(path) {
         if !FileExist(path)
             throw SettingsServiceError("conflict", "The configuration was removed. Restore it before saving.")

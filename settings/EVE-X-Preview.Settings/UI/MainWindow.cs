@@ -351,7 +351,7 @@ public sealed partial class MainWindow : Window
     private async Task SetInheritanceAsync(string group, bool enabled)
     {
         if(enabled) foreach(var edit in session.Pending.Where(p=>p.Profile==session.Profile &&
-            (p.Key.Split('|').ElementAtOrDefault(1)==group || session.Metadata?.Field(p.Arguments.Text("id"))?.Text("group")==group)).ToArray()) {
+            (p.Section()==group || session.Metadata?.Field(p.Arguments.Text("id"))?.Text("group")==group)).ToArray()) {
             if(validationTimers.TryGetValue(edit.Key,out var timer))timer.Cancel();
             await session.DiscardPendingAsync(edit.Key);
         }

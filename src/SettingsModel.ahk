@@ -85,7 +85,7 @@ class SettingsModel {
         return JSON.Load(JSON.Dump(value))
     }
 
-    static Equal(first, second, exact := false) {
+    static Equal(first, second, exact := true) {
         if Type(first) != Type(second)
             return false
         if !IsObject(first)
@@ -573,7 +573,7 @@ class SettingsModel {
         return conflicts
     }
 
-    static FindConflicts(before, after, current, path, result, exact := false) {
+    static FindConflicts(before, after, current, path, result, exact := true) {
         if before is Map && after is Map && current is Map {
             for key, previous in before {
                 child := path = "" ? key : path "/" key
@@ -592,11 +592,11 @@ class SettingsModel {
             result.Push(path)
     }
 
-    static MergeChanged(before, after, current, exact := false) {
+    static MergeChanged(before, after, current, exact := true) {
         return this.ApplyChanges(before, after, this.Clone(current), exact)
     }
 
-    static ApplyChanges(before, after, result, exact := false) {
+    static ApplyChanges(before, after, result, exact := true) {
         if !(before is Map) || !(after is Map) || !(result is Map)
             return this.Equal(before, after, exact) ? result : this.Clone(after)
         for key, value in before
