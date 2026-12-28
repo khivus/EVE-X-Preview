@@ -1,5 +1,6 @@
 ﻿; Canonical draft operations shared by the external bridge and built-in Apply.
 class SettingsSession {
+    compact := false
     clientDirty := false
     __New(owner, recovery := 0, runtime := true) {
         this.owner := owner
@@ -14,11 +15,11 @@ class SettingsSession {
         session.model := model
         return session
     }
-    Dirty => this.model.Dirty || this.clientDirty
+    Dirty => this.clientDirty || this.model.Dirty
 
     Recovery() => Map("version", 1, "installation", this.InstallationId(), "original", this.model.original, "config", this.model.config,
-        "profile", this.model.profile, "profileOrigins", this.model.profileOrigins, "saved", this.model.saved, "baseline", this.model.savedConfig,
-        "undo", SettingsContract.Wire(this.model.undo), "clientDirty", SettingsContract.Bool(this.clientDirty))
+        "profile", this.model.profile, "profileOrigins", this.model.profileOrigins, "saved", this.compact ? "" : this.model.saved, "baseline", this.model.savedConfig,
+        "undo", this.compact ? [] : SettingsContract.Wire(this.model.undo), "clientDirty", SettingsContract.Bool(this.clientDirty))
 
     Restore(state) {
         if !(state is Map) || state.Get("version", 0) != 1
@@ -58,6 +59,8 @@ class SettingsSession {
     InstallationId() => this.owner.HasOwnProp("settingsBridge") ? this.owner.settingsBridge.installationId : SettingsBridge.InstallationId(A_ScriptDir)
 
     Snapshot() {
+        if this.compact
+            this.model.undo := [] ; The editor owns reversible change records.
         if this.HasOwnProp("_runtimeFacade") {
             this._runtimeFacade.model := this.model
             this._runtimeFacade._JSON := this.model.config
@@ -433,20 +436,23 @@ class SettingsSession {
         this.clientDirty := false
         selected := this.model.profile
         this.model := SettingsModel(this.owner._JSON)
-        this.model.SelectProfile(selected)
+        if this.model.Profiles.Has(selected)
+            this.model.SelectProfile(selected)
         return Map("applied", JSON.true, "restartRequired", SettingsContract.Bool(this.runtime), "snapshot", this.Snapshot())
     }
 
     static Commit(owner, model) {
         previousCritical := A_IsCritical
         coordinated := owner.HasOwnProp("settingsBaseline")
-        if coordinated
-            lock := SettingsFileLock(A_ScriptDir)
+        if coordinated {
+            installation := owner.HasOwnProp("installation") ? owner.installation : A_ScriptDir
+            lock := SettingsFileLock(installation)
+        }
         Critical(true)
         try {
             live := owner._JSON
             if coordinated {
-                owner.commitDisk := SettingsStore.Read(A_ScriptDir "\EVE-X-Preview.json")
+                owner.commitDisk := SettingsStore.Read(installation "\EVE-X-Preview.json")
                 live := SettingsStore.Reconcile(owner.settingsBaseline, live, owner.commitDisk)
             }
             conflicts := model.Conflicts(live)
@@ -454,7 +460,19 @@ class SettingsSession {
                 throw SettingsServiceError("conflict", "Settings changed while this draft was open. Review the changed settings before applying.", conflicts)
             before := owner._JSON
             timing := ProgramLog.Start()
-            owner._JSON := model.Merge(live)
+            merged := model.Merge(live)
+            if coordinated && !SettingsModel.Equal(live, model.original, true) {
+                ; Individually valid edits can still violate a relation when combined.
+                review := SettingsSession({_JSON: merged}, 0, false)
+                try {
+                    review.model.original := model.original
+                    review.model.profileOrigins := model.profileOrigins
+                    validation := review.Validate(true)
+                    if !validation["canApply"]
+                        throw SettingsServiceError("conflict", "Concurrent changes would produce invalid settings.", validation["issues"])
+                } finally review.Dispose()
+            }
+            owner._JSON := merged
             ProgramLog.Finish("settings.merge", timing)
             try owner.SaveJsonToFile()
             catch as err {
@@ -496,7 +514,9 @@ class SettingsSession {
                 descriptor := command
         if !IsObject(descriptor)
             throw SettingsServiceError("unknown-method", "Unknown settings command.")
-        if descriptor["runtimeOnly"] && !this.runtime
+        localPreview := name = "reshuffle-preview" && this.compact && this.owner.HasOwnProp("settingsBridge")
+            && this.owner.settingsBridge.role = "engine" && this.owner.settingsBridge.RuntimeWindow()
+        if descriptor["runtimeOnly"] && !this.runtime && !localPreview
             throw SettingsServiceError("runtime-unavailable", "Start EVE-X-Preview to use this runtime action.")
         facade := this.Facade()
         facade.message := ""

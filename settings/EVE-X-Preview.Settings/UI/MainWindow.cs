@@ -67,7 +67,8 @@ public sealed partial class MainWindow : Window
     public MainWindow(string installation, SingleInstance instance)
     {
         this.instance = instance;
-        session = new EditorSession(new BridgeTransport(installation));
+        session = new EditorSession(EmbeddedSchema.Read() is { } schema
+            ? new HybridTransport(installation, schema) : new BridgeTransport(installation));
         Width = 1180; Height = 820; MinWidth = 760; MinHeight = 560;
         Title = T("EVE-X-Preview · Settings");
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -92,6 +93,14 @@ public sealed partial class MainWindow : Window
         draft.TextWrapping=Avalonia.Media.TextWrapping.Wrap;
         reconnect = ActionButton("Reconnect", () => AutoReconnectAsync(), false);
         undo = ActionButton("Undo last edit", UndoLastAsync, true);
+        KeyDown += async (_, e) =>
+        {
+            if (e.KeyModifiers != Avalonia.Input.KeyModifiers.Control || e.Key != Avalonia.Input.Key.Y ||
+                e.Source is TextBox || busy || session.Pending.Count != 0 || !editHistory.CanRedo) return;
+            e.Handled = true;
+            await RunAsync(() => session.ReplayAsync(true), recordHistory: false);
+        };
+        ToolTip.SetTip(undo, "Redo with Ctrl+Y outside text fields");
         accept = ActionButton("Undo this category", UndoCategoryAsync, true);
         discard = ActionButton("Discard all", DiscardAsync, true);
         apply = ActionButton("Apply & restart", ApplyAsync, false); apply.Classes.Add("accent");
@@ -173,11 +182,9 @@ public sealed partial class MainWindow : Window
         busy = true; controlsLocked |= exclusive; error.IsVisible = false; UpdateStatus();
         try {
             await actionQueue.RunAsync(async () => {
-                var previousDraft = session.Snapshot.Object("draft").Copy();
                 try {
                     await action();
                     if(session.Connected && render)await session.ValidateAsync();
-                    if (recordHistory && previousDraft["config"] is not null && !JsonNode.DeepEquals(previousDraft.Object("config"), session.Snapshot.Object("draft").Object("config"))) editHistory.Push(previousDraft);
                 }
                 catch (Exception e) { ShowError(e); }
             });
@@ -208,6 +215,8 @@ public sealed partial class MainWindow : Window
         var changed = session.ChangeCount;
         draft.Text = changed != 0 ? T("Changed settings: {0}. Apply to save.").Replace("{0}", changed.ToString()) : T("All changes applied");
         notice.Text = T(busy ? "Working" : pending != 0 ? "Correct the highlighted fields before applying." : activity);
+        if (!busy && session.Recovered && session.Dirty)
+            notice.Text = "Recovered the previous draft. Review before applying or discard it.";
         if (!busy && session.Pending.FirstOrDefault(p => p.Error is not null) is { } invalid)
             notice.Text = T("Invalid: ") + invalid.Profile + " / " + invalid.Label;
         else if (!busy && session.Validation.Array("issues").FirstOrDefault(i => i.Text("severity") == "error") is { } issue)
@@ -278,7 +287,8 @@ public sealed partial class MainWindow : Window
         rendering = true;
         // Restoring focus to a statistics filter must not pull the reader back to the top.
         pageScroll.BringIntoViewOnFocusChange = sectionId != "statistics";
-        profileBaselines.TryAdd(session.Profile, session.Snapshot.Object("draft").Object("config").Copy());
+        if (!profileBaselines.ContainsKey(session.Profile) && !session.Snapshot.Object("draft").Object("profileOrigins").ContainsKey(session.Profile))
+            profileBaselines[session.Profile] = session.Snapshot.Object("draft").Object("config").Copy();
         var offset = renderedScrollKey==ScrollKey ? pageScroll.Offset : scrollPositions.GetValueOrDefault(ScrollKey, default);
         requestedScroll=offset;renderedScrollKey=ScrollKey;
         page.Children.Clear(); fieldFeedback.Clear();
@@ -468,6 +478,7 @@ public sealed partial class MainWindow : Window
     {
         if (rendering) return;
         session.Stage(key, label, method, arguments);
+        if (fieldFeedback.TryGetValue(key, out var refresh)) refresh();
         if (arguments.Text("id") == "SettingsTheme")
             ThemeController.Apply(arguments.Text("value"), session.Metadata);
         QueueValidation(key);

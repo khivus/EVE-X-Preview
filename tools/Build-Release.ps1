@@ -112,6 +112,33 @@ if (-not $BuiltInOnly) {
         if ($probe.ExitCode -ne 0 -or !(Test-Path -LiteralPath $response -PathType Leaf)) {
             throw "Packaged settings editor failed the compatibility check (exit $($probe.ExitCode))."
         }
+        $verification = Join-Path $hostCache 'engine-probe.txt'
+        $probe = Start-Process -FilePath $editor -ArgumentList ('--verify-engine "' + $verification + '"') -WorkingDirectory $destination -WindowStyle Hidden -PassThru
+        if (!$probe.WaitForExit(60000)) {
+            $probe.Kill()
+            throw 'The packaged settings engine timed out during isolated editing checks.'
+        }
+        if ($probe.ExitCode -ne 0 -or !(Test-Path $verification) -or (Get-Content $verification -Raw) -ne 'passed') {
+            throw "Packaged settings engine check failed. See $verification"
+        }
+        # No EVE clients, hotkey registration or user configuration in this fixture.
+        $fixture = Join-Path $hostCache 'runtime'
+        $guest = Join-Path $fixture 'tests'
+        New-Item -ItemType Directory -Path $guest -Force | Out-Null
+        foreach ($name in 'Main.ahk','Version.ahk','Lib','src','res') {
+            Copy-Item -LiteralPath (Join-Path $repository $name) -Destination $fixture -Recurse
+        }
+        Copy-Item -LiteralPath (Join-Path $repository 'tests\HybridRuntimeProbe.ahk') -Destination $guest
+        New-Item -ItemType File -Path "$guest\probe.marker" | Out-Null
+        $server = Start-Process $runtime -ArgumentList ('/ErrorStdOut "' + $guest + '\HybridRuntimeProbe.ahk"') -WorkingDirectory $guest -WindowStyle Hidden -PassThru -RedirectStandardError "$guest\error.txt"
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (!(Test-Path "$guest\ready.txt") -and !$server.HasExited -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        if (!(Test-Path "$guest\ready.txt")) { throw "Runtime fixture failed to start in $guest" }
+        $online = Join-Path $guest 'online.txt'
+        $probe = Start-Process -FilePath $editor -ArgumentList ('--verify-runtime "' + $online + '"') -WorkingDirectory $destination -WindowStyle Hidden -PassThru
+        if (!$probe.WaitForExit(60000) -or $probe.ExitCode -ne 0 -or !(Test-Path "$guest\restart.txt") -or (Get-Content "$guest\commit-count.txt" -Raw) -ne '1') {
+            throw "Online Apply or retry failed. See $online"
+        }
         $identity = Get-Content -LiteralPath $response -Raw | ConvertFrom-Json
         if ($identity.application -ne 'EVE-X-Preview-Settings' -or $identity.bridgeVersion -ne 1 -or $identity.schemaVersion -ne 1) {
             throw 'Packaged settings editor returned an incompatible handshake.'

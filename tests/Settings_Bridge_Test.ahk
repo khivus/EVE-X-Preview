@@ -208,3 +208,62 @@ StageValidationTest() {
         AssertEqual("001", owner._JSON["Extension"]["rows"][1])
     } finally session.Dispose()
 }
+TestRunner.Register("Hybrid settings preserve external data and reject simultaneous changes", HybridSettingsStoreTest)
+HybridSettingsStoreTest() {
+    base := JSON.Load(default_JSON)
+    base["extension"] := Map("case", "a", "other", 0)
+    disk := SettingsModel.Clone(base)
+    disk["extension"]["case"] := "A"
+    memory := SettingsModel.Clone(base)
+    memory["extension"]["other"] := 1
+    merged := SettingsStore.Reconcile(JSON.Dump(base), memory, JSON.Dump(disk))
+    AssertTrue(merged["extension"]["case"] == "A")
+    AssertEqual(1, merged["extension"]["other"])
+    disk["extension"]["other"] := 2
+    AssertThrows(() => SettingsStore.Reconcile(JSON.Dump(base), memory, JSON.Dump(disk)))
+    AssertThrows(() => SettingsStore.Reconcile(JSON.Dump(base), memory, "{}"))
+    path := A_Temp "\eve-hybrid-" SettingsBridge.NewId() ".json"
+    try {
+        FileAppend("changed", path, "UTF-8")
+        AssertThrows(() => SettingsStore.Replace(path, "new value", "old value"))
+        AssertEqual("changed", FileRead(path))
+        AssertFalse(FileExist(path ".save.tmp"))
+    } finally {
+        if FileExist(path)
+            FileDelete(path)
+    }
+}
+
+TestRunner.Register("Hybrid settings compare modern operations with built-in model and reject stale row edits", HybridModelEquivalenceTest)
+HybridModelEquivalenceTest() {
+    owner := SettingsServiceFixture(JSON.Load(default_JSON))
+    builtin := SettingsModel(owner._JSON)
+    bridge := SettingsBridge(owner, "engine", A_ScriptDir, false)
+    bridge.session := SettingsSession(owner, 0, false)
+    bridge.session.compact := true
+    try {
+        builtin.Set("ThumbnailTextSize", 19)
+        args := Map("profile", "Default", "revision", 0, "id", "ThumbnailTextSize", "value", 19)
+        response := bridge.Dispatch("stage", args)
+        AssertFalse(response.Has("draft"))
+        AssertThrows(() => bridge.Dispatch("stage", args))
+        builtin.AddGroup("characters", "Alpha Ω")
+        bridge.Dispatch("group", Map("kind", "characters", "action", "add", "name", "Alpha Ω"))
+        builtin.SaveRows("group-members", [["One"], ["Two"]], "Alpha Ω")
+        args := Map("profile","Default","revision",1,"kind","group-members","group","Alpha Ω",
+            "start",0,"length",0,"remove",0,"rows",[["One"],["Two"]])
+        bridge.Dispatch("stage", args)
+        args["revision"] := 2
+        AssertThrows(() => bridge.Dispatch("stage", args))
+        builtin.SetGroupShortcut("characters", "Alpha Ω", "ForwardsHotkey", "^F8")
+        bridge.Dispatch("group", Map("kind","characters","action","shortcut","name","Alpha Ω","key","ForwardsHotkey","value","^F8"))
+        builtin.AddProfile("Pilot α", true, builtin.CreationInheritance())
+        bridge.Dispatch("profile", Map("action","add","name","Pilot α","copyCurrent",true))
+        builtin.RenameProfile("Pilot β")
+        bridge.Dispatch("profile", Map("action","rename","name","Pilot β"))
+        builtin.SetInheritance("appearance", true)
+        bridge.Dispatch("inheritance", Map("section","appearance","enabled",true))
+        AssertDeepEqual(builtin.config, bridge.session.model.config)
+        AssertDeepEqual(builtin.Merge(owner._JSON), bridge.session.model.Merge(owner._JSON))
+    } finally bridge.Dispose()
+}

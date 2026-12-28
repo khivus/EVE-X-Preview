@@ -59,8 +59,10 @@ class SettingsHostOwner {
                     ExitApp()
                 ; An online session receives its canonical baseline from the runtime.
                 this._JSON := JSON.Load(default_JSON)
-            } else
+            } else {
                 this._JSON := Load_JSONUnlocked(false)
+                this.settingsBaseline := SettingsStore.Read(installation "\EVE-X-Preview.json")
+            }
         } finally lock.Dispose()
         Localization.Initialize(this._JSON.Get("InterfaceLanguage", "en"), installation)
         this.settingsBridge.ready := true
@@ -92,18 +94,13 @@ class SettingsHostOwner {
         try {
             if this.settingsBridge.RuntimeWindow()
                 throw SettingsServiceError("runtime-started", "EVE-X-Preview has started. Reconnect with your retained draft.")
-            ; Detect changes made by another canonical host or a disk editor.
-            existing := FileRead(this.installation "\EVE-X-Preview.json")
-            current := JSON.Load(existing)
-            if IsObject(this.settingsBridge.session) && this.settingsBridge.session.model.Conflicts(current).Length
-                throw SettingsServiceError("conflict", "The settings file changed while this offline draft was open.")
-            if IsObject(this.settingsBridge.session)
-                this._JSON := this.settingsBridge.session.model.Merge(current)
-            serialized := JSON.Dump(this._JSON,, "    ")
-            if existing == serialized
-                return
             destination := this.installation "\EVE-X-Preview.json"
+            existing := this.HasOwnProp("commitDisk") ? this.commitDisk : SettingsStore.Read(destination)
+            if !this.HasOwnProp("commitDisk")
+                this._JSON := SettingsStore.Reconcile(this.settingsBaseline, this._JSON, existing)
+            serialized := JSON.Dump(this._JSON,, "    ")
             SettingsStore.Replace(destination, serialized, existing)
+            this.settingsBaseline := serialized
         } finally lock.Dispose()
     }
 }

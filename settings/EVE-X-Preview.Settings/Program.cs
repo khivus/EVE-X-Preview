@@ -18,6 +18,14 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 2 && args[0] is "--verify-engine" or "--verify-runtime")
+            {
+                var report = Path.GetFullPath(args[1]);
+                try { EngineProbe.RunAsync(Path.GetDirectoryName(report)!, args[0] == "--verify-runtime").GetAwaiter().GetResult(); }
+                catch (Exception error) { File.WriteAllText(report, error.ToString()); return 1; }
+                File.WriteAllText(report, "passed");
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--probe")
             {
                 if (EmbeddedSchema.Read() is { } schema)

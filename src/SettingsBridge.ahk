@@ -2,7 +2,9 @@
 ; acknowledges an atomically flushed response file, never a pointer or callback.
 class SettingsBridge {
     static Magic := 0x45585031
+    static TransferLimit := 32 * 1024 * 1024
     static MaxBytes := 4 * 1024 * 1024
+    revision := 0
     ExternalPid := 0
     ready := false
     session := 0
@@ -128,7 +130,7 @@ class SettingsBridge {
             if NumGet(lParam, 0, "UPtr") != SettingsBridge.Magic
                 return 0
             size := NumGet(lParam, A_PtrSize, "UInt"), pointer := NumGet(lParam, A_PtrSize * 2, "Ptr")
-            if size < 3 || size > SettingsBridge.MaxBytes || !pointer || NumGet(pointer, size - 1, "UChar") != 0
+            if size < 3 || size > SettingsBridge.TransferLimit || !pointer || NumGet(pointer, size - 1, "UChar") != 0
                 return 0
             payload := StrGet(pointer, size - 1, "UTF-8")
             if StrPut(payload, "UTF-8") != size
@@ -136,12 +138,16 @@ class SettingsBridge {
             request := JSON.Load(payload)
             if !(request is Map) || !RegExMatch(request.Get("id", ""), "^[a-f0-9]{32}$")
                 return 0
+            if size > SettingsBridge.MaxBytes && request.Get("engineVersion", 0) != 2
+                return 0
             started := ProgramLog.Start()
             this.senderPid := pid
             try response := this.HandleWire(request)
             finally this.senderPid := 0
             ProgramLog.Finish("settings.dispatch", started)
             started := ProgramLog.Start()
+            this.largeResponse := request.Get("engineVersion", 0) = 2
+            this.routine := request.Get("method", "") = "status"
             this.WriteResponse(request["id"], response)
             ProgramLog.Finish("settings.response", started)
             ; Synchronous SendMessage returns only after the response is flushed.
@@ -169,6 +175,8 @@ class SettingsBridge {
             method := request.Get("method", ""), args := request.Get("arguments", 0)
             if !(args is Map) || !(method is String) || StrLen(method) > 64 || !(request.Get("session", "") is String)
                 throw SettingsServiceError("invalid-request", "The settings request is malformed.")
+            if this.role = "engine" && this.senderPid && this.senderPid != this.owner.parentPid
+                throw SettingsServiceError("not-ready", "The previous engine is shutting down.")
             fingerprint := JSON.Dump(request)
             if this.cache.Has(id) {
                 cached := this.cache[id]
@@ -177,8 +185,10 @@ class SettingsBridge {
                 return cached.response
             }
             if method = "hello"
-                data := Map("bridgeVersion", 1, "supportsStatus", 1, "compactClientState", 1, "schemaVersion", 1, "role", this.role, "installation", this.installationId,
+                data := Map("engineVersion", 2, "release", ReleaseVersion, "bridgeVersion", 1, "supportsStatus", 1, "compactClientState", 1, "schemaVersion", 1, "role", this.role, "installation", this.installationId,
                     "ready", SettingsContract.Bool(this.ready), "pid", DllCall("GetCurrentProcessId"))
+            else if method = "environment"
+                data := Map("fonts", SettingsFonts.Names().Clone(), "translations", Localization.Messages)
             else if method = "metadata"
                 data := SettingsContract.Export()
             else {
@@ -230,6 +240,25 @@ class SettingsBridge {
             }
             editor.Dispose()
         }
+        if this.role = "engine" && this.owner.HasOwnProp("parentPid") && pid != this.owner.parentPid
+            throw SettingsServiceError("busy", "The previous engine is shutting down.")
+        if this.role = "engine" && !this.RuntimeWindow() {
+            lock := SettingsFileLock(this.installation)
+            try {
+                if !this.RuntimeWindow() && (!this.owner.HasOwnProp("settingsBaseline")
+                    || !(this.owner.settingsBaseline == SettingsStore.Read(this.installation "\EVE-X-Preview.json"))) {
+                    this.owner._JSON := Load_JSONUnlocked(false)
+                    this.owner.settingsBaseline := SettingsStore.Read(this.installation "\EVE-X-Preview.json")
+                    Localization.Initialize(this.owner._JSON.Get("InterfaceLanguage", "en"), this.installation)
+                }
+            } finally lock.Dispose()
+        }
+        if IsObject(this.session) {
+            if this.ExternalPid = pid && this.role = "engine" {
+                this.session.Dispose()
+                this.session := 0
+            }
+        }
         if IsObject(this.session) {
             if this.ExternalPid = pid
                 return this.session.Snapshot()
@@ -245,9 +274,16 @@ class SettingsBridge {
             }
         }
         nextSession := SettingsSession(this.owner, args.Get("recovery", 0), this.role = "runtime")
+        if this.role = "engine" && this.RuntimeWindow() {
+            this.owner._JSON := nextSession.model.original
+            if this.owner.HasOwnProp("settingsBaseline")
+                this.owner.DeleteProp("settingsBaseline")
+        }
         if IsObject(this.session)
             this.session.Dispose()
         this.session := nextSession
+        this.session.compact := this.role = "engine" || args.Get("engineLease", false)
+        this.revision := 0
         this.ExternalPid := pid
         return this.session.Snapshot()
     }
@@ -255,7 +291,57 @@ class SettingsBridge {
     Dispatch(method, args) {
         model := this.session.model
         switch method {
-            case "status": return Map("session", this.session.id, "role", this.role)
+            case "status": return Map("session", this.session.id, "role", this.role, "revision", this.revision)
+            case "stage":
+                if this.role != "engine" || args.Get("revision", -1) != this.revision
+                    throw SettingsServiceError("stale-session", "The editing revision changed. Reconnect to continue.")
+                if args.Get("profile", "") != model.profile
+                    throw SettingsServiceError("stale-session", "The selected profile changed.")
+                if args.Has("id") && !args.Has("rows") {
+                    id := args["id"]
+                    if !SettingsSchema.Fields.Has(id) || !args.Has("value") || IsObject(args["value"])
+                        throw ValueError("Invalid scalar setting.")
+                    value := model.Set(id, args["value"])
+                    field := SettingsSchema.Fields[id]
+                    path := field.global ? [] : ["_Profiles", model.profile]
+                    path.Push(field.path*)
+                } else {
+                    if args.Get("kind", "") != "group-members" || !(args.Get("rows", 0) is Array) || args["rows"].Length > 10000
+                        throw ValueError("Invalid character group edit.")
+                    if !model.Groups("characters").Has(args["group"])
+                        throw ValueError("Select an existing character group.")
+                    groupRows := args["rows"]
+                    if args.Has("start") {
+                        full := model.Rows("group-members", args["group"])
+                        start := args["start"], removed := args.Get("remove", -1)
+                        if !IsInteger(start) || !IsInteger(removed) || start < 0 || removed < 0 || start + removed > full.Length
+                            || full.Length != args.Get("length", -1) || full.Length - removed + groupRows.Length > 10000
+                            throw SettingsServiceError("stale-session", "The membership changed since editing began.")
+                        if removed
+                            full.RemoveAt(start+1, removed)
+                        if groupRows.Length
+                            full.InsertAt(start+1, groupRows*)
+                        groupRows := full
+                    }
+                    model.SaveRows("group-members", groupRows, args["group"])
+                    path := ["_Profiles", model.profile, "Hotkey Groups", args["group"], "Characters"]
+                    value := SettingsModel.At(model.config, path)
+                    if args.Has("start") {
+                        changed := []
+                        loop args["rows"].Length
+                            changed.Push(value[start+A_Index])
+                        this.revision++
+                        return Map("revision", this.revision, "dirty", this.session.Dirty, "changeCount", model.ChangeCount,
+                            "path", path, "value", changed, "start", start, "remove", removed)
+                    }
+                }
+                this.revision++
+                return Map("revision", this.revision, "dirty", this.session.Dirty, "changeCount", model.ChangeCount,
+                    "path", path, "value", value)
+            case "validate-section":
+                result := this.session.Validate()
+                result["revision"] := this.revision
+                return result
             case "snapshot": return this.session.Snapshot()
             case "client-state":
                 this.session.clientDirty := !!args.Get("dirty", false)
@@ -290,6 +376,16 @@ class SettingsBridge {
             case "event": return args.Has("values") ? this.session.Event(args.Get("id", ""), args["values"]) : this.session.Event(args.Get("id", ""))
             case "sound": return this.session.Sound(args)
             case "restore-draft": this.session.Restore(args["draft"])
+            case "runtime-command":
+                name := args.Get("name", "")
+                if this.role != "runtime" || !this.session.compact
+                    || !(name = "capture-client-placement" || name = "reset-thumbnail-sizes" || name = "detected-sources")
+                    throw SettingsServiceError("unknown-method", "Unsupported runtime operation.")
+                ; The lease must not retain a stale copy of the editor's draft.
+                temporary := SettingsSession(this.owner, args["draft"], true)
+                temporary.compact := true
+                try return temporary.Command(name, args.Get("arguments", Map()))
+                finally temporary.Dispose()
             case "undo-category":
                 section := args.Get("section", "")
                 SettingsSchema.FindSection(section)
@@ -352,16 +448,30 @@ class SettingsBridge {
                 ; before waiting to load, so independent writers cannot race.
                 lock := SettingsFileLock(this.installation)
                 try {
-                    if this.role = "offline" && this.RuntimeWindow()
+                    if this.role != "runtime" && this.RuntimeWindow()
                         throw SettingsServiceError("runtime-started", "EVE-X-Preview has started. Reconnect and recover this draft before applying.")
-                    result := this.session.Apply()
+                    if this.role = "engine" && !this.owner.HasOwnProp("settingsBaseline")
+                        throw SettingsServiceError("stale-session", "Reconnect to the offline engine before saving.")
+                    if this.role = "runtime" && args.Has("engineDraft") {
+                        if !this.session.compact
+                            throw SettingsServiceError("incompatible", "This session does not own the engine lease.")
+                        staged := SettingsSession(this.owner, args["engineDraft"], true)
+                        staged.compact := true
+                        try result := staged.Apply()
+                        finally staged.Dispose()
+                        this.session.clientDirty := false
+                    } else {
+                        result := this.session.Apply()
+                    }
                     this.restartPending := this.role = "runtime"
                     return result
                 } finally lock.Dispose()
             case "discard":
                 pid := this.ExternalPid
                 this.session.Dispose()
+                compact := this.session.compact
                 this.session := SettingsSession(this.owner, 0, this.role = "runtime")
+                this.session.compact := compact
                 this.ExternalPid := pid
             case "command": return this.session.Command(args.Get("name", ""), args.Get("arguments", Map()))
             case "end":
@@ -379,9 +489,10 @@ class SettingsBridge {
     WriteResponse(id, response) {
         DirCreate(this.responseDir)
         serialized := response is String ? response : JSON.Dump(SettingsContract.JsonFlags(response))
-        if StrPut(serialized, "UTF-8") > SettingsBridge.MaxBytes {
+        limit := this.HasOwnProp("largeResponse") && this.largeResponse ? SettingsBridge.TransferLimit : SettingsBridge.MaxBytes
+        if StrPut(serialized, "UTF-8") > limit {
             response := Map("version", 1, "id", id, "ok", JSON.false,
-                "error", Map("code", "invalid-request", "message", "The settings response exceeds the 4 MiB bridge limit. Reduce the draft size before reconnecting.", "details", []))
+                "error", Map("code", "invalid-request", "message", "The settings response exceeds the negotiated bridge limit. Reduce the draft size before reconnecting.", "details", []))
             serialized := JSON.Dump(response)
         }
         final := this.responseDir "\" id ".json", temporary := final "." DllCall("GetCurrentProcessId") ".tmp"
@@ -390,7 +501,7 @@ class SettingsBridge {
             throw OSError()
         try {
             file.Write(serialized)
-            if !DllCall("FlushFileBuffers", "Ptr", file.Handle)
+            if !(this.HasOwnProp("routine") && this.routine) && !DllCall("FlushFileBuffers", "Ptr", file.Handle)
                 throw OSError()
         } finally file.Close()
         FileMove(temporary, final, true)
@@ -413,7 +524,7 @@ class SettingsBridge {
             try this.Cleanup()
         }
         if this.ExternalPid && !ProcessExist(this.ExternalPid) {
-            if IsObject(this.session) && this.session.Dirty {
+            if IsObject(this.session) && this.session.Dirty && !this.session.compact {
                 ; Preserve orphaned canonical state in memory. A subsequent client
                 ; must explicitly recover/discard it rather than replace it.
                 this.orphaned := this.session.Recovery()

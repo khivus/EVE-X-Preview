@@ -53,6 +53,29 @@ public sealed partial class MainWindow
             activeCell=(last,0); PaintSelection();
         }
         var list = new StackPanel();
+        var viewer = new ScrollViewer { Content=list, MaxHeight=520, HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        var body = new Panel();
+        var realized = new Dictionary<int, Grid>();
+        const double pitch = 46;
+        const int buffer = 4;
+        void Realize(int? required = null)
+        {
+            body.Height = rows.Count * pitch;
+            var top = Math.Max(0, viewer.Offset.Y - 42);
+            var first = Math.Max(0, (int)(top / pitch) - buffer);
+            var end = Math.Min(rows.Count, (int)Math.Ceiling((top + Math.Max(520, viewer.Viewport.Height)) / pitch) + buffer);
+            foreach (var (index, line) in realized.ToArray())
+            {
+                if ((index >= first && index < end) || index == required || line.IsKeyboardFocusWithin) continue;
+                body.Children.Remove(line);
+                realized.Remove(index);
+                rowHeaders.Remove(index);
+                for (int c=0;c<columns.Length;c++) cells.Remove((index,c));
+            }
+            for (int i=first;i<end;i++) if (!realized.ContainsKey(i)) AppendGridRow(i);
+            if (required is int r && !realized.ContainsKey(r)) AppendGridRow(r);
+            PaintSelection();
+        }
         var toolbar = new WrapPanel(); host.Children.Add(toolbar);
         var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap }; host.Children.Add(feedback);
         BindFeedback(key, kind, feedback, host);
@@ -60,8 +83,14 @@ public sealed partial class MainWindow
         JsonArray BlankRow() => new(columns.Select(c => c["default"]?.DeepClone() ?? JsonValue.Create("")).ToArray());
         bool Blank(JsonNode? row) => row is JsonArray values && values.All(v => JsonExtensions.Display(v) == "");
         if (!readOnlyRows && (rows.Count == 0 || !Blank(rows.LastOrDefault()))) rows.Add(BlankRow());
+        var groupDraft = kind == "group-members" ? new JsonObject { ["kind"] = kind, ["group"] = group, ["rows"] = rows, ["editing"] = true } : null;
         void StageRows()
         {
+            if (groupDraft is not null)
+            {
+                Stage(key, group + " members", "rows", groupDraft);
+                return;
+            }
             var committed = (JsonArray)rows.DeepClone();
             if (!readOnlyRows && committed.Count != 0 && Blank(committed.LastOrDefault())) committed.RemoveAt(committed.Count - 1);
             Stage(key, group == "" ? kind : group + " members", "rows", new() { ["kind"] = kind, ["group"] = group, ["rows"] = committed });
@@ -118,6 +147,10 @@ public sealed partial class MainWindow
                     var ci=c;
                     while(values.Count<=ci) values.Add("");
                     var control=TypedInput(columns[c],values[c],value=> {
+                        // Controls are bound to one row identity for their lifetime.
+                        // Ignore late text/selection callbacks after a move or recycle.
+                        if (ri >= rows.Count || !ReferenceEquals(rows[ri], values) ||
+                            !realized.TryGetValue(ri, out var current) || current != line) return;
                         values[ci]=value?.DeepClone();
                         // A gesture dropdown assigns one action. Table selection is
                         // reserved for explicit clipboard/clear operations here.
@@ -126,7 +159,7 @@ public sealed partial class MainWindow
                         StageRows();
                         if(!readOnlyRows && ri==rows.Count-1 && !Blank(values)) {
                             rows.Add(BlankRow());
-                            AppendGridRow(rows.Count-1); PaintSelection();
+                            Realize();
                         }
                     }, true);
                     control.MinWidth=0; control.MaxWidth=double.PositiveInfinity; control.HorizontalAlignment=columns[c].Text("kind") is "bool" or "boolean" ? HorizontalAlignment.Center : HorizontalAlignment.Stretch; control.VerticalAlignment=VerticalAlignment.Center; control.IsEnabled=editable;
@@ -135,10 +168,16 @@ public sealed partial class MainWindow
                     cell.PointerEntered += (_,e)=> { if(selectingRange && e.GetCurrentPoint(cell).Properties.IsLeftButtonPressed) Select(ri,ci,true,false); };
                     cells[(r,c)]=cell; Grid.SetColumn(cell,c+1); line.Children.Add(cell);
                 }
-                line.HorizontalAlignment=HorizontalAlignment.Stretch; list.Children.Add(line);
+                line.HorizontalAlignment=HorizontalAlignment.Stretch;
+                line.VerticalAlignment=VerticalAlignment.Top;
+                line.Height = pitch;
+                line.Margin = new Thickness(0, pitch * r, 0, 0);
+                realized[r] = line;
+                body.Children.Add(line);
         }
         void RenderRows()
         {
+            realized.Clear(); body.Children.Clear();
             list.Children.Clear(); cells.Clear(); rowHeaders.Clear();
             var definitions = Definitions();
             var header = new Grid { ColumnDefinitions = new ColumnDefinitions(definitions),HorizontalAlignment=HorizontalAlignment.Stretch };
@@ -152,8 +191,8 @@ public sealed partial class MainWindow
                 Grid.SetColumn(title,c+1); header.Children.Add(title);
             }
             list.Children.Add(header);
-            for (var r=0;r<rows.Count;r++) AppendGridRow(r);
-            PaintSelection();
+            list.Children.Add(body);
+            Realize();
         }
         void Tool(string label,Func<Task> action,bool enabled=true,bool requiresEdit=true) {
             var button=ActionButton(label,action,false); button.Margin=new Thickness(0,0,8,8); button.IsEnabled=enabled&&(!requiresEdit||editable); toolbar.Children.Add(button);
@@ -240,6 +279,7 @@ public sealed partial class MainWindow
             }
             if(e.Key==Avalonia.Input.Key.Enter && e.KeyModifiers==Avalonia.Input.KeyModifiers.None) {
                 var next=Math.Min(activeCell.row+1,rows.Count-1);Select(next,activeCell.column,false,false);
+                Realize(next);
                 if(cells.TryGetValue((next,activeCell.column),out var target)) {
                     var editor=target.GetVisualDescendants().OfType<TextBox>().FirstOrDefault();
                     if(editor is not null) editor.Focus();else target.Child?.Focus();target.BringIntoView();
@@ -249,6 +289,20 @@ public sealed partial class MainWindow
         },Avalonia.Interactivity.RoutingStrategies.Tunnel);
         host.AddHandler(Avalonia.Input.InputElement.PointerMovedEvent, (_,e)=> {
             if(!e.GetCurrentPoint(host).Properties.IsLeftButtonPressed)return;
+            if (selectingRows || selectingRange)
+            {
+                var y = e.GetPosition(viewer).Y;
+                if (y < 16 || y > viewer.Bounds.Height - 16)
+                {
+                    var step = y < 16 ? -pitch : pitch;
+                    viewer.Offset = new Vector(0, Math.Clamp(viewer.Offset.Y + step, 0, Math.Max(0, viewer.Extent.Height - viewer.Viewport.Height)));
+                    var boundary = Math.Clamp((int)((viewer.Offset.Y + Math.Clamp(y, 0, viewer.Bounds.Height) - 42) / pitch), 0, rows.Count - 1);
+                    if (selectingRows) SelectRows(rowAnchor, boundary);
+                    else Select(boundary, activeCell.column, true, false);
+                    e.Handled = true;
+                    return;
+                }
+            }
             if(selectingRows) {
                 foreach(var (row,header) in rowHeaders) {var point=e.GetPosition(header);if(point.Y>=0&&point.Y<header.Bounds.Height){SelectRows(rowAnchor,row);e.Handled=true;break;}}
                 return;
@@ -265,7 +319,8 @@ public sealed partial class MainWindow
         host.Children.Add(Muted(kind=="gestures"
             ? "Each gesture dropdown changes only its own action. Shift-click selects a range and Ctrl-click adds cells. Use Ctrl+C, Ctrl+X and Ctrl+V for clipboard operations."
             : "Shift-click or drag to select a range. Ctrl-click adds cells. Use Ctrl+C, Ctrl+X and Ctrl+V for clipboard operations. Drag row numbers to select complete rows."));
-        host.Children.Add(new ScrollViewer { Content=list,MaxHeight=520,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+        host.Children.Add(viewer);
+        viewer.ScrollChanged += (_,_) => Realize();
         RenderRows();
     }
     private async Task<List<JsonNode>> ChooseRunningRowsAsync(JsonArray rows, bool applications)

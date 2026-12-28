@@ -3,6 +3,7 @@ using Avalonia.Media;
 using Avalonia.Controls.Documents;
 using Avalonia.Threading;
 using EveX.Settings.Bridge;
+using EveX.Settings.State;
 using System.Text.Json.Nodes;
 
 namespace EveX.Settings.UI;
@@ -11,7 +12,7 @@ public sealed partial class MainWindow
 {
     private readonly Dictionary<string, CancellationTokenSource> validationTimers = new();
     private readonly Dictionary<string, Action> fieldFeedback = new();
-    private readonly Stack<JsonObject> editHistory = new();
+    private DraftHistory editHistory => session.History;
     private readonly Dictionary<string, JsonObject> profileBaselines = new();
     private readonly SemaphoreSlim liveEdits = new(1, 1);
 
@@ -26,11 +27,9 @@ public sealed partial class MainWindow
             try
             {
                 if (timer.IsCancellationRequested || session.GetPending(key) is null) return;
-                var before = session.Snapshot.Object("draft").Copy();
                 try
                 {
                     await session.AcceptPendingAsync(key);
-                    if (!JsonNode.DeepEquals(before.Object("config"), session.Snapshot.Object("draft").Object("config"))) editHistory.Push(before);
                     // A newer edit to this field already scheduled its own validation.
                     if (!timer.IsCancellationRequested) await session.ValidateAsync();
                 }
@@ -68,7 +67,7 @@ public sealed partial class MainWindow
         try
         {
             if (session.Pending.LastOrDefault() is { } pending) await session.DiscardPendingAsync(pending.Key);
-            else if (editHistory.TryPop(out var before)) await session.MutateAsync("restore-draft", new() { ["draft"] = before });
+            else if (editHistory.Count != 0) await session.ReplayAsync(false);
             await session.ProtectPendingAsync();
             await session.ValidateAsync();
         }
@@ -83,9 +82,7 @@ public sealed partial class MainWindow
         }
         await liveEdits.WaitAsync();
         try {
-            var before = session.Snapshot.Object("draft").Copy();
             await session.MutateAsync("undo-category", new() { ["section"] = sectionId, ["baseline"] = profileBaselines.GetValueOrDefault(session.Profile)?.DeepClone() });
-            if (!JsonNode.DeepEquals(before.Object("config"), session.Snapshot.Object("draft").Object("config"))) editHistory.Push(before);
             await session.ValidateAsync();
         }
         finally { liveEdits.Release(); }

@@ -23,6 +23,12 @@ try {
             catch as err
                 throw Error(id ": " err.Message)
     }
+    for table in metadata["tables"] {
+        if table["kind"] = "group-members" {
+            table["path"] := ["_Profiles", "{profile}", "Hotkey Groups", "{group}", "Characters"]
+            table["prefix"] := SettingsTables.FullName("")
+        }
+    }
     for entry in metadata["events"]
         entry["fields"] := SettingsContract.Wire(SettingsSession.EventFields(entry["id"]))
     metadata["engineVersion"] := 2

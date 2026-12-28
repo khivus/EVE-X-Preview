@@ -1,4 +1,4 @@
- ; Installation mutex must be held from Read through Replace.
+; Installation mutex must be held from Read through Replace.
 class SettingsStore {
     static Read(path) {
         if !FileExist(path)
@@ -15,11 +15,11 @@ class SettingsStore {
         if !(external is Map) || !external.Has("_Profiles") || !(external["_Profiles"] is Map)
             throw SettingsServiceError("conflict", "The configuration on disk is invalid.")
         conflicts := []
-        SettingsModel.FindConflicts(before, external, memory, "", conflicts)
+        SettingsModel.FindConflicts(before, external, memory, "", conflicts, true)
         if conflicts.Length
             throw SettingsServiceError("conflict", "The same settings changed in memory and on disk.", conflicts)
-        merged := SettingsModel.MergeChanged(before, external, memory)
-        if !merged["_Profiles"].Has(merged["LastUsedProfile"])
+        merged := SettingsModel.MergeChanged(before, external, memory, true)
+        if !merged["_Profiles"].Has("Default") || !merged["_Profiles"].Has(merged["LastUsedProfile"])
             throw SettingsServiceError("conflict", "The selected profile was removed on disk.")
         return merged
     }

@@ -1,5 +1,7 @@
 # Settings bridge v1
 
+See [Hybrid Settings](settings-hybrid.md) for the optional engine extension, editor recovery and packaged checks. The base protocol below remains available for older runtimes.
+
 This is the implementation contract between the canonical AHK settings service and the Avalonia presentation layer. Bridge major version and schema major version are both 1. Ordinary fields must be exported from `SettingsSchema`; C# must not duplicate them.
 
 ## Transport

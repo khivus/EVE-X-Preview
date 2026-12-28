@@ -121,7 +121,7 @@ Load_JSONUnlocked(interactive := true) {
     userPath    := "EVE-X-Preview.json"
     tmpPath     := "EVE-X-Preview.tmp.json"
     if A_IsCompiled
-        backupPath  := "EVE-X-Preview.PreV" FileGetVersion(A_ScriptName) "." A_Now ".backup.json"
+        backupPath  := "EVE-X-Preview.PreV" FileGetVersion(A_ScriptFullPath) "." A_Now ".backup.json"
     else 
         backupPath  := "EVE-X-Preview." A_Now ".backup.json"
 

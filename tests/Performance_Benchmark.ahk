@@ -106,6 +106,8 @@ MeasureLoad(label, data) {
         times .= (PerfNow() - start) "`n"
     }
     if label = "local" || label = "group-200" {
+        if label = "local" && SettingsBridge.HasOwnProp("TransferLimit")
+            MeasureEditorChanges(state)
         timings := ""
         loop 3 {
             bridge := SettingsBridge({ _JSON: state }, "runtime", A_WorkingDir, false)
@@ -161,6 +163,42 @@ MeasureLoad(label, data) {
     }
     FileAppend(Format("load {} profiles={} median={:.2f} ms", label, state["_Profiles"].Count, StrSplit(Sort(RTrim(times,"`n"),"N"),"`n")[3]) "`n","*")
 }
+MeasureEditorChanges(state) {
+    for role in ["runtime", "engine"] {
+        bridge := SettingsBridge({_JSON: state}, role, A_WorkingDir, false)
+        bridge.session := SettingsSession(bridge.owner, 0, role = "runtime")
+        bridge.session.compact := role = "engine"
+        model := bridge.session.model
+        for name, group in model.Groups("characters") {
+            if group["Characters"].Length < 500
+                continue
+            times := "", bytes := 0
+            loop 7 {
+                rows := model.Rows("group-members", name)
+                rows[450][1] := "Synthetic Pilot Change " A_Index
+                args := Map("kind", "group-members", "group", name, "rows", rows)
+                if role = "engine" {
+                    args["rows"] := [rows[450]]
+                    args["start"] := 449, args["length"] := rows.Length, args["remove"] := 1
+                    args["profile"] := model.profile, args["revision"] := bridge.revision
+                }
+                request := Map("id", SettingsBridge.NewId(), "version", 1, "method", role = "engine" ? "stage" : "rows",
+                    "arguments", args, "session", bridge.session.id)
+                start := PerfNow()
+                body := bridge.HandleWire(request)
+                times .= (PerfNow()-start) "`n"
+                if !InStr(body, '"ok":true') || model.Rows("group-members", name)[450][1] != rows[450][1]
+                    throw Error("Member update failed")
+                bytes += StrPut(body, "UTF-8")
+            }
+            FileAppend(Format("edit {} {} rows median={:.2f} ms mean response={} bytes", role, rows.Length,
+                StrSplit(Sort(RTrim(times,"`n"),"N"),"`n")[4], Round(bytes/7)) "`n", "*")
+            break
+        }
+        bridge.Dispose()
+    }
+}
+
 class PerfRuntime extends Main_Class {
     __New(config, titles) {
         this._JSON := config

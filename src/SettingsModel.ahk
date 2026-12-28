@@ -573,32 +573,32 @@ class SettingsModel {
         return conflicts
     }
 
-    static FindConflicts(before, after, current, path, result) {
+    static FindConflicts(before, after, current, path, result, exact := false) {
         if before is Map && after is Map && current is Map {
             for key, previous in before {
                 child := path = "" ? key : path "/" key
                 if !after.Has(key) {
-                    if current.Has(key) && !this.Equal(previous, current[key])
+                    if current.Has(key) && !this.Equal(previous, current[key], exact)
                         result.Push(child)
                 } else if current.Has(key)
-                    this.FindConflicts(previous, after[key], current[key], child, result)
-                else if !this.Equal(previous, after[key])
+                    this.FindConflicts(previous, after[key], current[key], child, result, exact)
+                else if !this.Equal(previous, after[key], exact)
                     result.Push(child)
             }
             for key, value in after
-                if !before.Has(key) && current.Has(key) && !this.Equal(value, current[key])
+                if !before.Has(key) && current.Has(key) && !this.Equal(value, current[key], exact)
                     result.Push(path = "" ? key : path "/" key)
-        } else if !this.Equal(before, after) && !this.Equal(after, current) && !this.Equal(before, current)
+        } else if !this.Equal(before, after, exact) && !this.Equal(after, current, exact) && !this.Equal(before, current, exact)
             result.Push(path)
     }
 
-    static MergeChanged(before, after, current) {
-        return this.ApplyChanges(before, after, this.Clone(current))
+    static MergeChanged(before, after, current, exact := false) {
+        return this.ApplyChanges(before, after, this.Clone(current), exact)
     }
 
-    static ApplyChanges(before, after, result) {
+    static ApplyChanges(before, after, result, exact := false) {
         if !(before is Map) || !(after is Map) || !(result is Map)
-            return this.Equal(before, after) ? result : this.Clone(after)
+            return this.Equal(before, after, exact) ? result : this.Clone(after)
         for key, value in before
             if !after.Has(key) && result.Has(key)
                 result.Delete(key)
@@ -606,8 +606,8 @@ class SettingsModel {
             if !before.Has(key)
                 result[key] := this.Clone(value)
             else if result.Has(key)
-                result[key] := this.ApplyChanges(before[key], value, result[key])
-            else if !this.Equal(before[key], value)
+                result[key] := this.ApplyChanges(before[key], value, result[key], exact)
+            else if !this.Equal(before[key], value, exact)
                 result[key] := this.Clone(value)
         }
         return result

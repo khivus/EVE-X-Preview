@@ -29,6 +29,8 @@ public sealed class BridgeTransport : IBridgeTransport
     private long uncertainApplyServerStart;
     public bool HasUncertainApply => uncertainApplyId is not null;
     public bool RuntimeAvailable => Find("runtime") != 0;
+    public bool Extended { get; set; }
+    private int Limit => Extended ? Protocol.TransferLimit : Protocol.MaximumBytes;
     private readonly bool engine;
     public BridgeTransport(string installation, bool engine = false)
     {
@@ -105,8 +107,9 @@ public sealed class BridgeTransport : IBridgeTransport
             if (endpoint == 0) throw new BridgeException("disconnected", "The settings service is disconnected. Your draft is retained; reconnect to continue.");
             if (method == "apply" && HasUncertainApply) throw new BridgeException("uncertain-apply", "The previous save is still awaiting acknowledgement. Reconnect to resolve its result before applying again.");
             var request = Protocol.Request(method, session, arguments);
+            if (Extended) request["engineVersion"] = 2;
             var bytes = Encoding.UTF8.GetBytes(request.ToJsonString() + '\0');
-            if (bytes.Length > Protocol.MaximumBytes) throw new BridgeException("invalid-request", "This settings request exceeds the 4 MiB size limit.");
+            if (bytes.Length > Limit) throw new BridgeException("invalid-request", "This settings request exceeds the negotiated size limit.");
             var id = request.Text("id");
             if (method == "apply")
             {
@@ -128,15 +131,15 @@ public sealed class BridgeTransport : IBridgeTransport
                 {
                     Marshal.Copy(bytes, 0, buffer, bytes.Length);
                     var copy = new Native.CopyData { Identifier = Protocol.CopyDataIdentifier, ByteCount = bytes.Length, Data = buffer };
-                    var timeout=method=="metadata"?15000u:3000u;
+                    var timeout = method == "metadata" || (Extended && method is "begin" or "apply" or "restore-draft" or "validate-section") ? 15000u : 3000u;
                     if (Native.SendMessageTimeout(endpoint, 0x004A, sender.Handle, ref copy, 0x0002 | 0x0020, timeout, out var result) == 0)
                         throw new BridgeException("timeout", $"The settings service did not respond within {timeout/1000} seconds. Your draft is retained. Reconnect before continuing.");
                     if (result != 1) throw new BridgeException("disconnected", "The settings service rejected this connection. Verify that both applications run as the same Windows user and privilege level.");
                     using var file = new FileStream(responsePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    if (file.Length > Protocol.MaximumBytes) throw new BridgeException("invalid-response", "The settings service response exceeds 4 MiB.");
+                    if (file.Length > Limit) throw new BridgeException("invalid-response", "The settings service response exceeds the negotiated limit.");
                     using var reader = new StreamReader(file, new UTF8Encoding(false, true));
                     JsonObject response;
-                    try { response = Protocol.Response(reader.ReadToEnd(), id); acknowledged = true; }
+                    try { response = Protocol.Response(reader.ReadToEnd(), id, Limit); acknowledged = true; }
                     catch (BridgeException error) when (error.FromServer) { acknowledged = true; throw; }
                     if (method == "hello")
                     {
@@ -178,9 +181,9 @@ public sealed class BridgeTransport : IBridgeTransport
                     try
                     {
                         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                        if (file.Length > Protocol.MaximumBytes) throw new BridgeException("invalid-response", "The retained save response exceeds the bridge size limit.");
+                        if (file.Length > Limit) throw new BridgeException("invalid-response", "The retained save response exceeds the bridge size limit.");
                         using var reader = new StreamReader(file, new UTF8Encoding(false, true));
-                        try { var result = Protocol.Response(reader.ReadToEnd(), id); acknowledged = true; return result; }
+                        try { var result = Protocol.Response(reader.ReadToEnd(), id, Limit); acknowledged = true; return result; }
                         catch (BridgeException error) when (error.FromServer) { acknowledged = true; throw; }
                     }
                     finally

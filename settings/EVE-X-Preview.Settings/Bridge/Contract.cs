@@ -28,6 +28,7 @@ public sealed class BridgeException(string code, string message, JsonNode? detai
 public static class Protocol
 {
     public const int Version = 1;
+    public const int TransferLimit = 32 * 1024 * 1024;
     public const int MaximumBytes = 4 * 1024 * 1024;
     public const nuint CopyDataIdentifier = 0x45585031;
     public static JsonObject Request(string method, string session, JsonObject? arguments = null, string? id = null) => new()
@@ -35,9 +36,9 @@ public static class Protocol
         ["version"] = Version, ["id"] = id ?? Guid.NewGuid().ToString("N"), ["method"] = method,
         ["session"] = session, ["arguments"] = arguments ?? new JsonObject()
     };
-    public static JsonObject Response(string text, string expectedId)
+    public static JsonObject Response(string text, string expectedId, int limit = MaximumBytes)
     {
-        if (Encoding.UTF8.GetByteCount(text) > MaximumBytes) throw new BridgeException("invalid-response", "The settings response exceeds the size limit.");
+        if (Encoding.UTF8.GetByteCount(text) > limit) throw new BridgeException("invalid-response", "The settings response exceeds the size limit.");
         JsonObject response;
         try { response = JsonNode.Parse(text)?.AsObject() ?? throw new JsonException(); }
         catch (Exception e) when (e is JsonException or InvalidOperationException) { throw new BridgeException("invalid-response", "The settings service returned an incomplete response."); }
@@ -79,6 +80,7 @@ public sealed class Metadata(JsonObject value)
     public IEnumerable<JsonObject> Commands => Value.Array("commands").OfType<JsonObject>();
     public IEnumerable<JsonObject> Events => Value.Array("events").OfType<JsonObject>();
     public IEnumerable<JsonObject> Tables => Value.Array("tables").OfType<JsonObject>();
-    public JsonObject? Field(string id) => Fields.FirstOrDefault(f => f.Text("id") == id);
+    private Dictionary<string, JsonObject>? fieldsById;
+    public JsonObject? Field(string id) => (fieldsById ??= Fields.ToDictionary(f => f.Text("id"), StringComparer.Ordinal)).GetValueOrDefault(id);
     public IEnumerable<JsonObject> SectionFields(JsonObject section) => section.Array("fields").Select(id => Field(JsonExtensions.Display(id))).OfType<JsonObject>();
 }

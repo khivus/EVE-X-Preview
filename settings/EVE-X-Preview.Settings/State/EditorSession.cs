@@ -5,13 +5,46 @@ namespace EveX.Settings.State;
 
 public sealed record PendingEdit(string Key, string Profile, string Label, string Method, JsonObject Arguments, string? Error = null);
 
-// The client owns presentation state and unfinished text only. All settings
-// parsing, inheritance, merging, validation and persistence remain in AHK.
+// The client owns interactive edits and history. AHK normalizes accepted values and commits them.
 public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
 {
     private readonly SemaphoreSlim operations = new(1, 1);
     private readonly Dictionary<string, PendingEdit> pending = new(StringComparer.Ordinal);
     private JsonNode? recovery;
+    internal DraftHistory History { get; } = new();
+    private bool replaying;
+    private long generation;
+    private readonly DraftCheckpoint? checkpoint = transport is HybridTransport h ? new(h.Identity) : null;
+    private bool loadedRecovery;
+    private void Preserve()
+    {
+        if (checkpoint is null || !Connected || transport.HasUncertainApply) return;
+        checkpoint.Failed = message => { Error = "Draft recovery is unavailable. " + message; Changed?.Invoke(); };
+        checkpoint.Schedule(() => (Dirty, recovery, pending.Values.Select(edit => edit with { Arguments = edit.Arguments.Copy() }).ToArray()));
+    }
+    public bool Recovered { get; private set; }
+    public async Task ReplayAsync(bool forward)
+    {
+        await operations.WaitAsync();
+        try
+        {
+            replaying = true;
+            if (transport is HybridTransport { Enabled: true } &&
+                History.CompactEdit(Snapshot.Object("draft"), Profile, Metadata!, forward) is { } edit)
+            {
+                await SendMutationAsync(edit.ContainsKey("id") ? "set" : "rows", edit);
+                History.Confirm(forward);
+                return;
+            }
+            var state = History.Replay(Snapshot.Object("draft"), forward);
+            if (!state.Object("config").Object("_Profiles").ContainsKey(state.Text("profile")))
+                state["profile"] = state.Object("config").Text("LastUsedProfile");
+            await SendMutationAsync("restore-draft", new() { ["draft"] = state });
+            History.Confirm(forward);
+        }
+        catch (Exception error) { HandleError(error); throw; }
+        finally { replaying = false; operations.Release(); Changed?.Invoke(); }
+    }
     private bool appliedAwaitingReconnect;
     private DateTime restartBegan;
     private int runtimePid;
@@ -57,6 +90,9 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
                 if (outcome is null) throw new BridgeException("uncertain-apply", "The previous save outcome is still unconfirmed. Your draft is retained without replaying it. Reconnect retries the saved acknowledgement.");
                 if (!outcome.Bool("applied")) throw new BridgeException("save-failed", "The retained save response did not confirm a successful Apply. Your draft is retained.");
                 if (outcome["snapshot"] is JsonObject appliedSnapshot) Accept(appliedSnapshot);
+                History.Clear();
+                await ClearCheckpointAsync();
+                Recovered = false;
                 skipRecoveryAfterConfirmedApply = true;
                 appliedAwaitingReconnect = outcome.Bool("restartRequired");
                 restartBegan = DateTime.UtcNow; restartingPid = runtimePid;
@@ -74,6 +110,17 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
             if (contract.Int("bridgeVersion") != 1 || contract.Int("schemaVersion") != 1)
                 throw new BridgeException("incompatible", "The shared settings metadata is incompatible with this editor.");
             Metadata = new Metadata(contract);
+            if (!loadedRecovery && checkpoint is not null && transport is HybridTransport { Enabled: true })
+            {
+                var saved = await checkpoint.ReadAsync();
+                if (saved is not null)
+                {
+                    recovery = saved.Draft;
+                    foreach (var edit in saved.Pending) pending[edit.Key] = edit;
+                    Recovered = true;
+                }
+                loadedRecovery = true;
+            }
             var begin = new JsonObject { ["clientPid"] = Environment.ProcessId };
             if (recovery is not null && !appliedAwaitingReconnect && !skipRecoveryAfterConfirmedApply) begin["recovery"] = recovery.DeepClone();
             Accept(await transport.SendAsync("begin", "", begin, cancellation));
@@ -124,7 +171,10 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
     public void Stage(string key, string label, string method, JsonObject arguments)
     {
         var origin = key.Split('|')[0];
-        pending[key] = new PendingEdit(key, origin is "global" or "" ? Profile : origin, label, method, arguments.Copy());
+        var issue = method == "set" ? LocalValidation.Check(Metadata?.Field(arguments.Text("id")), arguments["value"]) : null;
+        pending[key] = new PendingEdit(key, origin is "global" or "" ? Profile : origin, label, method, arguments.Bool("editing") ? arguments : arguments.Copy(), issue);
+        generation++;
+        Preserve();
         Changed?.Invoke();
     }
     public void AppendPendingRows(string key, string label, string kind, string group, JsonArray canonicalRows, JsonArray additions)
@@ -140,7 +190,7 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
     }
     public async Task DiscardPendingAsync(string key)
     {
-        pending.Remove(key); await ProtectPendingAsync(); Changed?.Invoke();
+        pending.Remove(key); generation++; Preserve(); await ProtectPendingAsync(); Changed?.Invoke();
     }
     public async Task ProtectPendingAsync()
     {
@@ -158,10 +208,19 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
             foreach(var edit in pending.Values.Where(edit=>key is null || edit.Key==key).ToArray()) {
                 try {
                     if(Profile!=edit.Profile)await SendMutationAsync("select-profile",new(){["name"]=edit.Profile});
-                    await SendMutationAsync(edit.Method,edit.Arguments);
-                    if(pending.GetValueOrDefault(edit.Key)==edit)pending.Remove(edit.Key);
+                    var arguments = edit.Arguments;
+                    if (arguments.Bool("editing"))
+                    {
+                        arguments = arguments.Copy();
+                        arguments.Remove("editing");
+                        var rows = arguments.Array("rows");
+                        if (rows.Count > 0 && rows[^1] is JsonArray last && last.All(v => JsonExtensions.Display(v) == ""))
+                            rows.RemoveAt(rows.Count-1);
+                    }
+                    await SendMutationAsync(edit.Method, arguments);
+                    if (ReferenceEquals(pending.GetValueOrDefault(edit.Key), edit)) pending.Remove(edit.Key);
                 } catch(Exception error) {
-                    if(pending.GetValueOrDefault(edit.Key)==edit)pending[edit.Key]=edit with {Error=error.Message};
+                    if (ReferenceEquals(pending.GetValueOrDefault(edit.Key), edit)) pending[edit.Key]=edit with {Error=error.Message};
                     throw;
                 }
             }
@@ -191,11 +250,83 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
             throw new BridgeException("pending-edit", "Correct or undo this sound's invalid gain before removing its library reference.");
         RequireConnection();
         if (HasLocalProtectedWork) await SyncClientStateAsync();
+        if (transport is HybridTransport { Enabled: true } && (method == "set" ||
+            method == "rows" && arguments.Text("kind") == "group-members" && arguments["rows"] is JsonArray))
+        {
+            var request = method == "rows" && !arguments.ContainsKey("start") ? MemberPatch(arguments) : arguments.Copy();
+            var response = await transport.SendAsync("stage", SessionId, request);
+            var path = response.Array("path").Select(JsonExtensions.Display).ToArray();
+            var target = Snapshot.Object("draft").Object("config");
+            foreach (var key in path[..^1])
+            {
+                target[key] ??= new JsonObject();
+                target = target[key]!.AsObject();
+            }
+            var value = response["value"];
+            if (response["start"] is not null)
+            {
+                var array = target.Array(path[^1]);
+                var start = response.Int("start");
+                var removed = new JsonArray();
+                for (int i=0; i<response.Int("remove"); i++)
+                {
+                    removed.Add(array[start]?.DeepClone());
+                    array.RemoveAt(start);
+                }
+                if (!replaying) History.RecordRows(path, start, removed, value!.AsArray(), arguments.Text("group"));
+                foreach (var item in value!.AsArray()) array.Insert(start++, item?.DeepClone());
+            }
+            else
+            {
+                if (!replaying) History.RecordValue(path, target[path[^1]], value, target.ContainsKey(path[^1]),
+                    method == "set" ? arguments.Text("id") : null);
+                target[path[^1]] = value?.DeepClone();
+            }
+            if (method == "set")
+            {
+                var id = arguments.Text("id");
+                var values = Snapshot.Object("values");
+                values.Object(id)["value"] = Metadata!.Field(id).Text("kind") == "bool" ? JsonValue.Create(JsonExtensions.IsTrue(value)) : value?.DeepClone();
+                foreach (var field in Metadata.Fields.Where(f => f.Text("dependency") == id))
+                {
+                    var dependent = values.Object(field.Text("id"));
+                    dependent["enabled"] = !dependent.Bool("inherited") && JsonExtensions.IsTrue(value);
+                }
+            }
+            Snapshot["changeCount"] = response.Int("changeCount");
+            Snapshot["dirty"] = response.Bool("dirty");
+            generation++; Preserve(); Error = null;
+            return Snapshot;
+        }
+        var before = Snapshot.Object("draft");
         var result=await transport.SendAsync(method,SessionId,arguments.Copy());
         if(result["session"] is not null)Accept(result);
         else if(result["snapshot"] is JsonObject snapshot)Accept(snapshot);
+        if (method is not ("apply" or "discard" or "restore-draft" or "snapshot" or "end" or "select-profile") &&
+            !ReferenceEquals(before, Snapshot.Object("draft"))) History.Record(before, Snapshot.Object("draft"));
+        generation++;
+        if (method is "apply" or "discard") { History.Clear(); await ClearCheckpointAsync(); Recovered = false; }
+        else if (method != "end") Preserve();
         Error=null;return result;
     }
+    private JsonObject MemberPatch(JsonObject arguments)
+    {
+        var table = Metadata!.Tables.First(t => t.Text("kind") == "group-members");
+        JsonNode? node = Snapshot.Object("draft")["config"];
+        foreach (var part in table.Array("path").Select(JsonExtensions.Display))
+            node = node?[part switch { "{profile}" => Profile, "{group}" => arguments.Text("group"), _ => part }];
+        if (node is not JsonArray original) return arguments.Copy();
+        var rows = arguments.Array("rows");
+        int n = Math.Min(original.Count, rows.Count), start = 0, tail = 0;
+        bool Same(int oldIndex, int newIndex) => rows[newIndex] is JsonArray { Count: 1 } row &&
+            JsonExtensions.Display(original[oldIndex]) == table.Text("prefix") + JsonExtensions.Display(row[0]);
+        while (start < n && Same(start,start)) start++;
+        while (tail < n - start && Same(original.Count-1-tail,rows.Count-1-tail)) tail++;
+        return new() { ["kind"]="group-members", ["group"]=arguments.Text("group"), ["start"]=start,
+            ["remove"]=original.Count-start-tail, ["length"]=original.Count,
+            ["rows"]=new JsonArray(rows.Skip(start).Take(rows.Count-start-tail).Select(r=>r?.DeepClone()).ToArray()) };
+    }
+    private Task ClearCheckpointAsync() => checkpoint?.ClearAsync() ?? Task.CompletedTask;
     private bool compactClientState;
     private async Task SyncClientStateAsync(CancellationToken cancellation = default)
     {
@@ -209,6 +340,7 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
         Snapshot["clientDirty"] = dirty;
         if (Snapshot["draft"] is JsonObject draft) draft["clientDirty"] = dirty ? 1 : 0;
         if (recovery is JsonObject retained) retained["clientDirty"] = dirty ? 1 : 0;
+        Preserve();
     }
 
     private bool supportsStatus;
@@ -223,7 +355,10 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
     }
     public async Task<JsonObject> ValidateAsync()
     {
-        Validation = await ReadAsync("validate"); Changed?.Invoke(); return Validation;
+        var requested = generation;
+        var result = await ReadAsync("validate");
+        if (requested == generation) { Validation = result; Changed?.Invoke(); }
+        return result;
     }
     public async Task<bool> ApplyAsync()
     {
@@ -252,11 +387,13 @@ public sealed class EditorSession(IBridgeTransport transport) : IAsyncDisposable
         if (!discard && Dirty) throw new BridgeException("unsaved", "Apply or explicitly discard the settings draft before closing.");
         if (Connected) await MutateAsync("end", new JsonObject { ["discard"] = discard });
         Connected = false;
+        if (discard || !Dirty) await ClearCheckpointAsync();
     }
     private void Accept(JsonObject snapshot)
     {
         Snapshot = snapshot.Copy();
-        if (snapshot["draft"] is not null) recovery = snapshot["draft"]!.DeepClone();
+        if (snapshot["draft"] is not null) recovery = Snapshot["draft"];
+        if (transport is HybridTransport hybrid) hybrid.Document = Snapshot;
     }
     private void RequireConnection() { if (!Connected) throw new BridgeException("disconnected", "The settings service is disconnected. Reconnect to continue; your draft and unfinished edits are retained."); }
     private void HandleError(Exception error)
