@@ -17,6 +17,8 @@ FileAppend("ready", "ready.txt")
 class HybridRuntimeOwner extends Main_Class {
     __New() {
         this._JSON := JSON.Load(default_JSON)
+        this._JSON["_Profiles"]["Default"]["Hotkey Groups"]["4 Stress 3"] := Map(
+            "Characters", [], "ForwardsHotkey", "^!+F3", "BackwardsHotkey", "^!+F4", "FirstCharHotkey", "")
         ; Force a legitimate initial transfer over the old 4 MiB boundary.
         this._JSON["LargeUnknownField"] := Format("{:01500000}", 1)
         this.settingsBaseline := JSON.Dump(this._JSON)

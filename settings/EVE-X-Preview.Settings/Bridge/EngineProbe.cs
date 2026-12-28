@@ -44,6 +44,14 @@ internal static class EngineProbe
         await editor.ReplayAsync(false);
         if (editor.Dirty) throw new InvalidDataException("Undo failed.");
         await editor.ReplayAsync(true);
+        if (online)
+        {
+            var group = await editor.ReadAsync("rows", new() { ["kind"]="group-members", ["group"]="4 Stress 3" });
+            if (group.Array("groupShortcuts")[0]!["value"]!.GetValue<string>() != "^!+F3")
+                throw new InvalidDataException("The engine changed the original shortcut.");
+            await editor.MutateAsync("group", new() { ["kind"]="characters", ["action"]="shortcut",
+                ["name"]="4 Stress 3", ["key"]="ForwardsHotkey", ["value"]="" });
+        }
         await editor.MutateAsync("group", new() { ["kind"]="characters", ["action"]="add", ["name"]="Fleet Ω" });
         var rows = new JsonArray();
         for (int i = 0; i < 5000; i++) rows.Add(new JsonArray(JsonValue.Create("Pilot " + i)));
@@ -72,6 +80,12 @@ internal static class EngineProbe
         else if (await editor.ApplyAsync() || editor.Dirty || await new DraftCheckpoint(transport.Identity).ReadAsync() is not null)
             throw new InvalidDataException("Offline Apply or recovery cleanup failed.");
         var saved = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
+        if (online)
+        {
+            var group = saved["_Profiles"]!["Default"]!["Hotkey Groups"]!["4 Stress 3"]!;
+            if (group["ForwardsHotkey"]!.GetValue<string>() != "" || group["BackwardsHotkey"]!.GetValue<string>() != "^!+F4")
+                throw new InvalidDataException("Apply failed to isolate the shortcut edit.");
+        }
         if (online && saved["_Profiles"]!["Default"]!["Thumbnail Positions"]!["EVE - During Edit"]!["x"]!.GetValue<int>() != 42)
             throw new InvalidDataException("Lost live geometry.");
         if (saved.Text("UnknownFixture") != "Ж" || editor.Snapshot.Object("values").Object(id).Int("value") != next ||

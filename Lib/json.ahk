@@ -86,7 +86,15 @@ class JSON {
 			local v := ""
 			Loop Parse S, "\"
 				if !((e := !e) && A_LoopField = "" ? v .= "\" : !e ? (v .= A_LoopField, 1) : 0)
-					v .= (t := InStr("ux", SubStr(A_LoopField, 1, 1)) ? SubStr(A_LoopField, 1, RegExMatch(A_LoopField, "i)^[ux]?([\dA-F]{4})?([\dA-F]{2})?\K") - 1) : "") && RegexMatch(t, "i)^[ux][\da-f]+$") ? Chr(Abs("0x" SubStr(t, 2))) SubStr(A_LoopField, RegExMatch(A_LoopField, "i)^[ux]?([\dA-F]{4})?([\dA-F]{2})?\K")) : m.has(Ord(A_LoopField)) ? m[Ord(A_LoopField)] SubStr(A_LoopField, 2) : "\" A_LoopField, e := A_LoopField = "" ? e : !e
+				{
+					; JSON Unicode escapes always consume four digits, even before F3 or other hex text.
+					; Keep the legacy variable-width x escape separate.
+					if RegExMatch(A_LoopField, "i)^(?:u[0-9a-f]{4}|x(?:[0-9a-f]{2}){1,3})", &escape)
+						v .= Chr(Integer("0x" SubStr(escape[0], 2))) SubStr(A_LoopField, escape.Len + 1)
+					else
+						v .= m.has(Ord(A_LoopField)) ? m[Ord(A_LoopField)] SubStr(A_LoopField, 2) : "\" A_LoopField
+					e := A_LoopField = "" ? e : !e
+				}
 			return v
 		}
 	}
