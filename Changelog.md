@@ -1,5 +1,15 @@
 ﻿# Changelog
 
+## v1.7.1.5
+
+### Changed
+* Modern Settings handles large character lists more smoothly and supports undo, redo and recovery of unfinished edits. Both editors share the same settings logic.
+
+### Fixed
+* Applying settings preserves unrelated changes and warns when another edit conflicts with yours.
+* Fixed false save conflicts affecting shortcuts such as Ctrl+Alt+Shift+F3. Improved handling of special characters, numeric values and case-only edits.
+* Pending edits stay with the correct profile when its name contains a vertical bar.
+
 ## v1.7.1.4
 
 ### Changed
